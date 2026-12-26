@@ -1,5 +1,4 @@
 using NUnit.Framework;
-using TMPro;
 using TextPipeline.Postprocess;
 
 namespace TextPipeline.Editor.Tests
@@ -10,12 +9,18 @@ namespace TextPipeline.Editor.Tests
         public sealed class InstanceASink : ITextSinkBase
         {
             public ITextPipeline TextPipeline { get; set; }
+
+            [MarkupMethod("mark")]
+            public void Mark() { }
         }
 
         [Markup("instanceb")]
         public sealed class InstanceBSink : ITextSinkBase
         {
             public ITextPipeline TextPipeline { get; set; }
+
+            [MarkupMethod("mark")]
+            public void Mark() { }
         }
 
         [SetUp]
@@ -27,62 +32,46 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Build_BindsPostProcessorsAndAggregatesEveryBlockSignPost()
         {
-            var outer = Block("instancea", 1);
-            var outerMarker = Marker("instancea", 1);
-            var inner = Block("instanceb", 1);
-            var innerSharedTypeMarker = Marker("instanceb", 1);
-            var innerOuterTypeMarker = Marker("instancea", 1);
-            var innerDifferentScopeMarker = Marker("instanceb", 2);
-            var sibling = Block("instanceb", 1);
-            var siblingMarker = Marker("instanceb", 1);
+            var document = MarkupTestLayout.Bind(
+                "<instancea | scope=1><instancea:mark | scope=1>" +
+                "<instanceb | scope=1><instanceb:mark | scope=1><instancea:mark | scope=1>" +
+                "<instanceb:mark | scope=2></instanceb></instancea>" +
+                "<instanceb | scope=1><instanceb:mark | scope=1></instanceb>");
+            var outer = (BlockNode)document.Root.Children[0];
+            var outerMarker = outer.Children[0];
+            var inner = (BlockNode)outer.Children[1];
+            var innerSharedTypeMarker = inner.Children[0];
+            var innerOuterTypeMarker = inner.Children[1];
+            var innerDifferentScopeMarker = inner.Children[2];
+            var sibling = (BlockNode)document.Root.Children[1];
+            var siblingMarker = sibling.Children[0];
 
-            outer.Children.Add(outerMarker);
-            outer.Children.Add(inner);
-            inner.Children.Add(innerSharedTypeMarker);
-            inner.Children.Add(innerOuterTypeMarker);
-            inner.Children.Add(innerDifferentScopeMarker);
-            sibling.Children.Add(siblingMarker);
+            var tree = new InstanceTreeBuilder().Build(document);
 
-            var root = new RootNode();
-            root.Children.Add(outer);
-            root.Children.Add(sibling);
+            Assert.That(tree.GetProcessor(outer), Is.TypeOf<InstanceASink>());
+            Assert.That(tree.GetProcessor(inner), Is.TypeOf<InstanceBSink>());
+            Assert.That(tree.GetProcessor(innerDifferentScopeMarker), Is.TypeOf<InstanceBSink>());
 
-            new InstanceTreeBuilder().Build(root);
-
-            Assert.That(outer.PostProcessor, Is.TypeOf<InstanceASink>());
-            Assert.That(inner.PostProcessor, Is.TypeOf<InstanceBSink>());
-            Assert.That(innerDifferentScopeMarker.PostProcessor, Is.TypeOf<InstanceBSink>());
-
-            Assert.That(outerMarker.PostProcessor, Is.SameAs(outer.PostProcessor));
-            Assert.That(innerOuterTypeMarker.PostProcessor, Is.SameAs(outer.PostProcessor));
-            Assert.That(innerSharedTypeMarker.PostProcessor, Is.SameAs(inner.PostProcessor));
-            Assert.That(sibling.PostProcessor, Is.SameAs(inner.PostProcessor));
-            Assert.That(siblingMarker.PostProcessor, Is.SameAs(inner.PostProcessor));
-            Assert.That(innerDifferentScopeMarker.PostProcessor, Is.Not.SameAs(inner.PostProcessor));
+            Assert.That(tree.GetProcessor(outerMarker), Is.SameAs(tree.GetProcessor(outer)));
+            Assert.That(tree.GetProcessor(innerOuterTypeMarker), Is.SameAs(tree.GetProcessor(outer)));
+            Assert.That(tree.GetProcessor(innerSharedTypeMarker), Is.SameAs(tree.GetProcessor(inner)));
+            Assert.That(tree.GetProcessor(sibling), Is.SameAs(tree.GetProcessor(inner)));
+            Assert.That(tree.GetProcessor(siblingMarker), Is.SameAs(tree.GetProcessor(inner)));
+            Assert.That(tree.GetProcessor(innerDifferentScopeMarker), Is.Not.SameAs(tree.GetProcessor(inner)));
 
             CollectionAssert.AreEqual(new[]
             {
-                inner.PostProcessor,
-                outer.PostProcessor,
-                innerDifferentScopeMarker.PostProcessor
-            }, inner.SignPost);
+                tree.GetProcessor(inner),
+                tree.GetProcessor(outer),
+                tree.GetProcessor(innerDifferentScopeMarker)
+            }, tree.GetSignPost(inner));
             CollectionAssert.AreEqual(new[]
             {
-                outer.PostProcessor,
-                inner.PostProcessor,
-                innerDifferentScopeMarker.PostProcessor
-            }, outer.SignPost);
-            CollectionAssert.AreEqual(new[] { sibling.PostProcessor }, sibling.SignPost);
-        }
-
-        private static BlockNode Block(string markup, int scope)
-        {
-            return new BlockNode { Markup = markup, ScopeNum = scope };
-        }
-
-        private static SingleMarkerNode Marker(string markup, int scope)
-        {
-            return new SingleMarkerNode { Markup = markup, ScopeNum = scope };
+                tree.GetProcessor(outer),
+                tree.GetProcessor(inner),
+                tree.GetProcessor(innerDifferentScopeMarker)
+            }, tree.GetSignPost(outer));
+            CollectionAssert.AreEqual(new[] { tree.GetProcessor(sibling) }, tree.GetSignPost(sibling));
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -31,6 +31,7 @@ namespace TextPipeline
         TMP_Text ITextPipeline.textMesh => textMesh;
         private ITextSource[] _textSources;
         private readonly TextPipelinePostprocessor _postprocessor = new();
+        public SemanticModel LastAnalysis => _postprocessor.LastAnalysis;
         private readonly List<Coroutine> _sinkCoroutines = new();
 
         private string _textCache;
@@ -89,6 +90,7 @@ namespace TextPipeline
             bool withPreProcessing = true,
             bool withPostProcessing = true)
         {
+            _postprocessor.LastAnalysis = null;
             CancelSinkRuns();
             if (_textSources == null || textMesh == null)
                 FindAllComponents();
@@ -113,6 +115,7 @@ namespace TextPipeline
 
         private void Preprocess(string text)
         {
+            using var sample = TextPipelinePostprocessor.Preprocess.Auto();
             foreach (var source in _textSources)
             {
                 if (source == null) continue;

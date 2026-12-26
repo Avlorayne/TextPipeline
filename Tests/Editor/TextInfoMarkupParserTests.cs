@@ -1,202 +1,169 @@
-using System.Collections.Generic;
-using System.Linq;
+using System;
 using NUnit.Framework;
 using TMPro;
 using TextPipeline.Postprocess;
+using UnityEngine;
+using static TextPipeline.Editor.Tests.MarkupTestLayout;
 
 namespace TextPipeline.Editor.Tests
 {
     public sealed class TextInfoMarkupParserTests
     {
-        [Markup("wave")]
-        private sealed class WaveSink : ITextSinkBase
-        {
-            [MarkupProperty("speed", MarkupDataType.Float)]
-            public float Speed { get; set; }
-
-            [MarkupProperty("label", MarkupDataType.String)]
-            public string Label { get; set; }
-
-            public ITextPipeline TextPipeline { get; set; }
-
-            [MarkupMethod("pause")]
-            public void Pause([MarkupParam("duration", MarkupDataType.Float)] float duration)
-            {
-            }
-
-            [MarkupMethod("play")]
-            public void Play(
-                [MarkupParam("clip", MarkupDataType.String)]
-                string clip,
-                [MarkupParam("loop", MarkupDataType.Boolean)]
-                bool loop)
-            {
-            }
-
-        }
-
-        [Markup("echo")]
-        private sealed class EchoSink : ITextSinkBase
-        {
-            public ITextPipeline TextPipeline { get; set; }
-        }
-
-        [Markup("required")]
-        private sealed class RequiredSink : ITextSink
-        {
-            [MarkupProperty("title", MarkupDataType.String, false)]
-            public string Title { get; set; }
-
-            [MarkupProperty("count", MarkupDataType.Int)]
-            public int Count { get; set; }
-
-            public ITextPipeline TextPipeline { get; set; }
-
-            public readonly List<int> ObservedCounts = new();
-
-            public void PostProcess(TextSegment[] segments)
-            {
-                foreach (var segment in segments)
-                    segment.DoEffect(this, _ => ObservedCounts.Add(Count));
-            }
-
-            [MarkupMethod("set")]
-            public void Set([MarkupParam("value", MarkupDataType.Float, false)] float value)
-            {
-            }
-
-            [MarkupMethod("set-int")]
-            public void SetInt([MarkupParam("value", MarkupDataType.Int, false)] int value)
-            {
-            }
-
-            [MarkupMethod("set-bool")]
-            public void SetBool([MarkupParam("value", MarkupDataType.Boolean, false)] bool value)
-            {
-            }
-
-            [MarkupMethod("set-text")]
-            public void SetText([MarkupParam("value", MarkupDataType.String, false)] string value)
-            {
-            }
-        }
-
         [SetUp]
-        public void RegisterTestMarkup()
+        public void SetUp() => MarkupRegistry.RegisterMarkups(new[] { GetType().Assembly });
+
+        [Test]
+        public void Bind_IndependentLiveLayoutsShareOnlyTheReadOnlyTree()
         {
-            MarkupRegistry.RegisterMarkups(new[] { typeof(WaveSink).Assembly });
+            var plan = Plan("ab<wave:pause(0.5)>cd");
+            var a = CreateTextInfo("abcd");
+            var b = CreateTextInfo("abcd");
+            var first = plan.Bind(a);
+            var second = plan.Bind(b);
+            var before = first.Root.Children[0];
+            var after = first.Root.Children[2];
+            Assert.That(first.Root, Is.SameAs(second.Root));
+            Assert.That(GetText(first.GetRange(before)), Is.EqualTo("ab"));
+            Assert.That(GetText(first.GetRange(after)), Is.EqualTo("cd"));
+            first.GetRange(before).CharacterAt(0).character = 'A';
+            first.GetRange(after).CharacterAt(0).character = 'C';
+            Assert.Throws<ArgumentException>(() => plan.Bind(CreateTextInfo("axcd")));
+            Assert.That(GetText(a), Is.EqualTo("AbCd"));
+            Assert.That(GetText(second.GetRange(second.Root)), Is.EqualTo("abcd"));
+            Assert.That(plan.Model.GetText(), Is.EqualTo("abcd"));
         }
 
         [Test]
-        public void Parse_BuildsTreeAndBindsSingleValueParameter()
+        public void Analyse_UsesFirstLayoutAndPreservesRawRichTextAndShiftedIndices()
         {
-            RootNode rootNode = TextInfoMarkupParser.Parse(
-                "A<wave : speed = 1.25, label = \"Captain \\\"Nova\\\"\" | scope = 2>B<wave:pause(0.5)>C</wave>D");
+            const string source = "<b>A</b><wave>B</wave>";
+            var layout = CreateTextInfo("A<wave>B</wave>");
+            layout.characterInfo[0].index = 3;
+            for (int i = 1; i < layout.characterCount; i++) layout.characterInfo[i].index += 7;
+            var plan = TextInfoMarkupParser.Analyse(source, layout);
+            Assert.That(plan.FormalisedText, Is.EqualTo("<b>A</b>B"));
+            Assert.That(plan.Model.GetText(), Is.EqualTo("AB"));
+            Assert.That(plan.Model.GetSpan(plan.Root.Children[1]).ToString(), Is.EqualTo("[1,2)"));
+            layout.characterCount = 2;
+            layout.characterInfo[1].character = 'B';
+            Assert.That(GetText(plan.Bind(layout).GetRange(plan.Root.Children[1])), Is.EqualTo("B"));
+        }
 
-            Assert.That(rootNode.StartIndex, Is.EqualTo(0));
-            Assert.That(rootNode.EndIndex, Is.EqualTo(4));
-            Assert.That(rootNode.Diagnostics, Is.Empty);
-            Assert.That(rootNode.Children, Has.Count.EqualTo(3));
+        [Test]
+        public void Analyse_PreservesUnknownTagsInFormalTextAndFingerprints()
+        {
+            var plan = Plan("<unknown><wave>Hello</wave></unknown>");
+            Assert.That(plan.FormalisedText, Is.EqualTo("<unknown>Hello</unknown>"));
+            var layout = CreateTextInfo(plan.FormalisedText);
+            var document = plan.Bind(layout);
+            Assert.That(GetText(document.GetRange(document.Model.Tree.Nodes[2])), Is.EqualTo("Hello"));
+            Assert.That(GetText(document.GetRange(0, 9)), Is.EqualTo("<unknown>"));
+            layout.characterInfo[23].character = 'X';
+            Assert.Throws<ArgumentException>(() => plan.Bind(layout));
+        }
 
-            var content = (ContentNode)rootNode.Children[0];
-            var wave = (BlockNode)rootNode.Children[1];
-            var trailing = (ContentNode)rootNode.Children[2];
-            Assert.That(content.StartIndex, Is.EqualTo(0));
-            Assert.That(content.EndIndex, Is.EqualTo(1));
-            Assert.That(wave.Markup, Is.EqualTo("wave"));
-            Assert.That(wave.ScopeNum, Is.EqualTo(2));
-            Assert.That(wave.PropertyPairs, Is.EqualTo(new[]
+        [Test]
+        public void Analyse_EmptyBlocksAndAdjacentMarkersRetainNoPhantomCharacters()
+        {
+            var plan = Plan("<wave></wave><wave:pause(1)><wave:pause(2)>");
+            Assert.That(plan.FormalisedText, Is.Empty);
+            Assert.That(plan.Model.Diagnostics, Is.Empty);
+            var document = plan.Bind(CreateTextInfo(""));
+            Assert.That(document.Root.Children.Count, Is.EqualTo(3));
+            foreach (var child in document.Root.Children)
+                Assert.That(document.GetRange(child).CharacterCount, Is.Zero);
+        }
+
+        [Test]
+        public void Analyse_ForeignMarkerNeedsNoContinuousSourceMapping()
+        {
+            const string source = "<ot<b>her>A</b></other>";
+            var layout = CreateTextInfo("<other>A</other>");
+            for (int i = 3; i < layout.characterCount; i++)
+                layout.characterInfo[i].index += i < 8 ? 3 : 7;
+            var plan = TextInfoMarkupParser.Analyse(source, layout);
+            Assert.That(plan.FormalisedText, Is.EqualTo(source));
+            Assert.That(plan.Model.RemovedSpans, Is.Empty);
+            Assert.DoesNotThrow(() => plan.Bind(layout));
+        }
+
+        [Test]
+        public void Analyse_RejectsDiscontinuousMarkerBeforeSlicing()
+        {
+            const string source = "<wa<b>ve>A</b></wave>";
+            var first = CreateTextInfo("<wave>A</wave>");
+            for (int i = 3; i < first.characterCount; i++)
+                first.characterInfo[i].index += i < 7 ? 3 : 7;
+            var error = Assert.Throws<ArgumentException>(() => TextInfoMarkupParser.Analyse(source, first));
+            Assert.That(error.Message, Does.Contain("[0,6)").And.Contain("source index 6"));
+        }
+
+        [TestCase(1, 0, 1)]
+        [TestCase(1, 1, 0)]
+        [TestCase(1, 1, -1)]
+        [TestCase(0, -1, 1)]
+        [TestCase(1, 1, int.MaxValue)]
+        [TestCase(7, 5, 1)]
+        public void Analyse_RejectsOverlappingAndInvalidMappings(int at, int index, int length)
+        {
+            const string source = "<wave>A</wave>";
+            var first = CreateTextInfo(source);
+            first.characterInfo[at].index = index;
+            first.characterInfo[at].stringLength = length;
+            Assert.Throws<ArgumentException>(() => TextInfoMarkupParser.Analyse(source, first));
+        }
+
+        [Test]
+        public void Analyse_AllowsNonUnitLengthsAndSpriteCharacters()
+        {
+            var first = CreateTextInfo("<wave>A");
+            first.characterInfo[1].stringLength = 2;
+            for (int i = 2; i < first.characterCount; i++) first.characterInfo[i].index++;
+            first.characterInfo[6].elementType = TMP_TextElementType.Sprite;
+            first.characterInfo[6].spriteIndex = 3;
+            first.characterInfo[6].stringLength = 10;
+            var plan = TextInfoMarkupParser.Analyse("<wwave><sprite=3>", first);
+            Assert.That(plan.FormalisedText, Is.EqualTo("<sprite=3>"));
+            var second = CreateTextInfo("A");
+            second.characterInfo[0] = first.characterInfo[6];
+            second.characterInfo[0].index = 0;
+            Assert.DoesNotThrow(() => plan.Bind(second));
+        }
+
+        [TestCase("character")]
+        [TestCase("elementType")]
+        [TestCase("stringLength")]
+        [TestCase("spriteAsset")]
+        [TestCase("spriteIndex")]
+        public void Bind_RejectsEveryFingerprintMismatch(string field)
+        {
+            var plan = Plan("<wave>A</wave>");
+            var layout = CreateTextInfo("A");
+            ref var c = ref layout.characterInfo[0];
+            TMP_SpriteAsset sprite = null;
+            try
             {
-                new KeyValuePair<string, string>("speed", "1.25"),
-                new KeyValuePair<string, string>("label", "Captain \"Nova\"")
-            }));
-            Assert.That(wave.Children, Has.Count.EqualTo(3));
-
-            var marker = (SingleMarkerNode)wave.Children[1];
-            Assert.That(marker.Markup, Is.EqualTo("wave"));
-            Assert.That(marker.MethodName, Is.EqualTo("pause"));
-            Assert.That(marker.ParamPairs, Is.EqualTo(new[]
+                switch (field)
+                {
+                    case "character": c.character = 'X'; break;
+                    case "elementType": c.elementType = TMP_TextElementType.Sprite; break;
+                    case "stringLength": c.stringLength++; break;
+                    case "spriteIndex": c.spriteIndex++; break;
+                    case "spriteAsset": c.spriteAsset = sprite = ScriptableObject.CreateInstance<TMP_SpriteAsset>(); break;
+                }
+                Assert.That(() => plan.Bind(layout), Throws.ArgumentException.With.Message.Contains("index 0"));
+            }
+            finally
             {
-                new KeyValuePair<string, string>("duration", "0.5")
-            }));
-            Assert.That(marker.Parent, Is.EqualTo(wave));
-            Assert.That(wave.StartIndex, Is.EqualTo(1));
-            Assert.That(wave.EndIndex, Is.EqualTo(3));
-            Assert.That(marker.StartIndex, Is.EqualTo(2));
-            Assert.That(marker.EndIndex, Is.EqualTo(2));
-            Assert.That(trailing.StartIndex, Is.EqualTo(wave.EndIndex));
-            Assert.That(trailing.EndIndex, Is.EqualTo(4));
+                if (sprite != null) UnityEngine.Object.DestroyImmediate(sprite);
+            }
         }
 
         [Test]
-        public void Parse_AssignsSingleMarkerScopeAndCharacterCounts()
+        public void Bind_RejectsCountBeforeComparingCharacters()
         {
-            RootNode rootNode = TextInfoMarkupParser.Parse("ab<wave:pause(0.5) | scope = 7>cd");
-
-            var before = (ContentNode)rootNode.Children[0];
-            var marker = (SingleMarkerNode)rootNode.Children[1];
-            var after = (ContentNode)rootNode.Children[2];
-
-            Assert.That(marker.ScopeNum, Is.EqualTo(7));
-            Assert.That(marker.StartIndex, Is.EqualTo(2));
-            Assert.That(marker.EndIndex, Is.EqualTo(2));
-            Assert.That(marker.CharacterCount, Is.EqualTo(0));
-            Assert.That(before.CharacterCount, Is.EqualTo(2));
-            Assert.That(after.CharacterCount, Is.EqualTo(2));
-            Assert.That(rootNode.CharacterCount, Is.EqualTo(4));
-            Assert.That(GetText(before.Content), Is.EqualTo("ab"));
-            Assert.That(GetText(after.Content), Is.EqualTo("cd"));
-        }
-
-        [Test]
-        public void Parse_InjectsMarkerStrippedTextInfoAndBindsContentRanges()
-        {
-            TMP_TextInfo strippedTextInfo = CreateTextInfo("abcd");
-
-            RootNode rootNode = TextInfoMarkupParser.Parse("ab<wave:pause(0.5)>cd", strippedTextInfo);
-
-            var before = (ContentNode)rootNode.Children[0];
-            var marker = (SingleMarkerNode)rootNode.Children[1];
-            var after = (ContentNode)rootNode.Children[2];
-            Assert.That(GetText(before.Content), Is.EqualTo("ab"));
-            Assert.That(GetText(after.Content), Is.EqualTo("cd"));
-            before.Content.CharacterAt(0).character = 'A';
-            after.Content.CharacterAt(0).character = 'C';
-            Assert.That(GetText(strippedTextInfo), Is.EqualTo("AbCd"));
-            Assert.That(marker.StartIndex, Is.EqualTo(2));
-            Assert.That(marker.EndIndex, Is.EqualTo(2));
-            Assert.That(rootNode.EndIndex, Is.EqualTo(strippedTextInfo.characterCount));
-        }
-
-        [Test]
-        public void Parse_RejectsInjectedTextInfoThatDoesNotMatchFormalText()
-        {
-            TMP_TextInfo differentTextInfo = CreateTextInfo("axcd");
-
-            Assert.That(
-                () => TextInfoMarkupParser.Parse("ab<wave:pause(0.5)>cd", differentTextInfo),
-                Throws.ArgumentException);
-        }
-
-        [Test]
-        public void Analyse_FormalisesSourceThenBindsTheLiveFormalTextInfo()
-        {
-            const string authoringText = "ab<wave:pause(0.5)>cd";
-            TMP_TextInfo authoringTextInfo = CreateTextInfo(authoringText);
-
-            MarkupParsePlan plan = TextInfoMarkupParser.Analyse(authoringText, authoringTextInfo);
-            TMP_TextInfo formalTextInfo = CreateTextInfo("abcd");
-            RootNode rootNode = plan.Bind(formalTextInfo);
-
-            Assert.That(plan.FormalisedText, Is.EqualTo("abcd"));
-            Assert.That(rootNode.EndIndex, Is.EqualTo(formalTextInfo.characterCount));
-
-            var before = (ContentNode)rootNode.Children[0];
-            var after = (ContentNode)rootNode.Children[2];
-            before.Content.CharacterAt(0).character = 'A';
-            after.Content.CharacterAt(0).character = 'C';
-
-            Assert.That(GetText(formalTextInfo), Is.EqualTo("AbCd"));
+            var plan = Plan("<wave>A</wave>");
+            Assert.That(() => plan.Bind(CreateTextInfo("xy")), Throws.ArgumentException.With.Message.Contains("count"));
         }
 
         [Test]
@@ -215,212 +182,6 @@ namespace TextPipeline.Editor.Tests
 
             Assert.That(new string(characters), Is.EqualTo("bc"));
             Assert.That(GetText(textInfo), Is.EqualTo("aBCd"));
-        }
-
-        [Test]
-        public void Parse_ValidatesContractsAndSkipsOnlyInvalidCandidates()
-        {
-            RootNode rootNode = TextInfoMarkupParser.Parse(
-                "before<wave : speed = true>middle<wave:play(clip:\"alarm\", loop:false)>after");
-
-            Assert.That(rootNode.Children, Has.Count.EqualTo(4));
-            Assert.That(rootNode.Children[0], Is.TypeOf<ContentNode>());
-            Assert.That(rootNode.Children[1], Is.TypeOf<ContentNode>());
-            Assert.That(rootNode.Children[2], Is.TypeOf<SingleMarkerNode>());
-            Assert.That(rootNode.Diagnostics, Has.Count.EqualTo(1));
-            Assert.That(rootNode.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-
-            var marker = (SingleMarkerNode)rootNode.Children[2];
-            Assert.That(marker.MethodName, Is.EqualTo("play"));
-            Assert.That(marker.ParamPairs, Has.Length.EqualTo(2));
-            Assert.That(rootNode.EndIndex, Is.EqualTo(17));
-        }
-
-        [Test]
-        public void Parse_RequiresDeclaredBlockPropertiesAndKeepsFollowingMarkers()
-        {
-            RootNode root = TextInfoMarkupParser.Parse(
-                "a<required>bad</required><required : title = \"ok\">good</required><required:set(1)>b");
-
-            Assert.That(root.Diagnostics, Has.Count.EqualTo(2));
-            Assert.That(root.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-            Assert.That(root.Diagnostics[0].Message, Does.Contain("title"));
-            Assert.That(root.Diagnostics[1].Message, Does.Contain("孤立"));
-            Assert.That(root.Children.OfType<BlockNode>().Count(), Is.EqualTo(1));
-            Assert.That(root.Children.OfType<SingleMarkerNode>().Count(), Is.EqualTo(1));
-        }
-
-        [Test]
-        public void Parse_RequiresDeclaredMethodParameters()
-        {
-            RootNode root = TextInfoMarkupParser.Parse("a<required:set>b<required:set(value:2)>c");
-
-            Assert.That(root.Diagnostics, Has.Count.EqualTo(1));
-            Assert.That(root.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-            Assert.That(root.Diagnostics[0].Message, Does.Contain("value"));
-            Assert.That(root.Children.OfType<SingleMarkerNode>().Count(), Is.EqualTo(1));
-        }
-
-        [Test]
-        public void Parse_RejectsExplicitDefaultForRequiredProperty()
-        {
-            RootNode root = TextInfoMarkupParser.Parse(
-                "<required : title = \"\">bad</required>" +
-                "<required : title = \"ok\", count = 0>good</required>");
-
-            Assert.That(root.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-            Assert.That(root.Diagnostics[0].Message, Does.Contain("title").And.Contain("默认值"));
-            Assert.That(root.Children.OfType<BlockNode>().Count(), Is.EqualTo(1));
-        }
-
-        [TestCase("<required:set(0)>")]
-        [TestCase("<required:set(value:-0.0)>")]
-        [TestCase("<required:set-int(00)>")]
-        [TestCase("<required:set-bool(false)>")]
-        [TestCase("<required:set-text(\"\")>")]
-        public void Parse_RejectsExplicitDefaultForRequiredParameter(string invalidMarker)
-        {
-            RootNode root = TextInfoMarkupParser.Parse(invalidMarker + "<required:set(1)>");
-
-            Assert.That(root.Diagnostics, Has.Count.EqualTo(1));
-            Assert.That(root.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-            Assert.That(root.Diagnostics[0].Message, Does.Contain("value").And.Contain("默认值"));
-            Assert.That(root.Children.OfType<SingleMarkerNode>().Count(), Is.EqualTo(1));
-        }
-
-        [Test]
-        public void Parse_AllowsExplicitDefaultWhenAttributeAllowsIt()
-        {
-            RootNode root = TextInfoMarkupParser.Parse(
-                "<wave : speed = 0, label = \"\">text</wave><wave:play(clip:\"\", loop:false)>");
-
-            Assert.That(root.Diagnostics, Is.Empty);
-            Assert.That(root.Children.OfType<BlockNode>().Count(), Is.EqualTo(1));
-            Assert.That(root.Children.OfType<SingleMarkerNode>().Count(), Is.EqualTo(1));
-        }
-
-        [Test]
-        public void Parse_RejectsFractionalValuesForIntegerTargets()
-        {
-            RootNode root = TextInfoMarkupParser.Parse(
-                "<required : title = \"ok\", count = 1.5>x</required>" +
-                "<required : title = \"ok\", count = 2>y</required>");
-
-            Assert.That(root.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
-            Assert.That(root.Diagnostics[0].Message, Does.Contain("count"));
-            Assert.That(root.Children.OfType<BlockNode>().Count(), Is.EqualTo(1));
-            var sink = new RequiredSink();
-            root.Children.OfType<BlockNode>().Single().PostProcessor = sink;
-            PostProcessorExecute.Execute(sink, root);
-            Assert.That(sink.ObservedCounts, Is.EqualTo(new[] { 2 }));
-            Assert.That(sink.Count, Is.Zero);
-            Assert.That(sink.Title, Is.Null);
-        }
-
-        [Test]
-        public void Registry_ExposesDistinctIntegerAndFloatTypes()
-        {
-            Assert.That(MarkupRegistry.TryGetProperty("required", "count", out var integerType), Is.True);
-            Assert.That(integerType, Is.EqualTo(MarkupDataType.Int));
-            Assert.That(MarkupRegistry.TryGetProperty("wave", "speed", out var floatType), Is.True);
-            Assert.That(floatType, Is.EqualTo(MarkupDataType.Float));
-        }
-
-        [Test]
-        public void Execute_PreservesIntegerPropertiesAcrossNestedBlocks()
-        {
-            RootNode root = TextInfoMarkupParser.Parse(
-                "<required : title = \"outer\", count = 2>a" +
-                "<required : title = \"inner\", count = 3>b</required>c</required>");
-            Assert.That(root.Diagnostics, Is.Empty);
-
-            var outer = root.Children.OfType<BlockNode>().Single();
-            var inner = outer.Children.OfType<BlockNode>().Single();
-            var sink = new RequiredSink();
-            outer.PostProcessor = sink;
-            inner.PostProcessor = sink;
-
-            PostProcessorExecute.Execute(sink, root);
-
-            Assert.That(sink.ObservedCounts, Is.EqualTo(new[] { 2, 3, 2 }));
-            Assert.That(sink.Count, Is.Zero);
-        }
-
-        [Test]
-        public void Parse_ClosesUnfinishedBlocksAtEndOfInput()
-        {
-            RootNode rootNode = TextInfoMarkupParser.Parse("<wave><wave>text</wave>");
-
-            var outer = (BlockNode)rootNode.Children[0];
-            var inner = (BlockNode)outer.Children[0];
-            Assert.That(outer.StartIndex, Is.EqualTo(0));
-            Assert.That(outer.EndIndex, Is.EqualTo(4));
-            Assert.That(inner.StartIndex, Is.EqualTo(0));
-            Assert.That(inner.EndIndex, Is.EqualTo(4));
-            Assert.That(rootNode.Diagnostics, Is.Empty);
-        }
-
-        [Test]
-        public void Parse_ImplicitlyClosesNestedBlocksAndIgnoresOrphanEndTags()
-        {
-            RootNode rootNode = TextInfoMarkupParser.Parse("<wave><echo>text</wave></wave>");
-
-            var outer = (BlockNode)rootNode.Children[0];
-            var inner = (BlockNode)outer.Children[0];
-            Assert.That(inner.EndIndex, Is.EqualTo(4));
-            Assert.That(outer.EndIndex, Is.EqualTo(4));
-            Assert.That(rootNode.Diagnostics, Has.Count.EqualTo(1));
-            Assert.That(rootNode.Diagnostics[0].Message, Does.Contain("孤立"));
-        }
-
-        [Test]
-        public void Parse_UsesQuotedRecoveryBoundaryAndLeavesNonTagsAsContent()
-        {
-            RootNode rootNode = TextInfoMarkupParser.Parse("x<Wave : label = \"a > b\">y<  z>&<&&>");
-
-            Assert.That(rootNode.Children, Has.Count.EqualTo(2));
-            var content = (ContentNode)rootNode.Children[1];
-            Assert.That(content.StartIndex, Is.GreaterThan(0));
-            Assert.That(content.EndIndex, Is.EqualTo(12));
-            Assert.That(rootNode.EndIndex, Is.EqualTo(12));
-            Assert.That(rootNode.Diagnostics, Has.Count.EqualTo(3));
-            Assert.That(rootNode.Diagnostics[0].Kind, Is.EqualTo(MarkupParseErrorKind.Lexical));
-        }
-
-        private static TMP_TextInfo CreateTextInfo(string text)
-        {
-            var textInfo = new TMP_TextInfo
-            {
-                characterCount = text.Length,
-                characterInfo = new TMP_CharacterInfo[text.Length]
-            };
-            for (int index = 0; index < text.Length; index++)
-            {
-                textInfo.characterInfo[index].character = text[index];
-                textInfo.characterInfo[index].index = index;
-                textInfo.characterInfo[index].stringLength = 1;
-            }
-
-            return textInfo;
-        }
-
-        private static string GetText(TMP_TextInfo textInfo)
-        {
-            var characters = new char[textInfo.characterCount];
-            for (int index = 0; index < characters.Length; index++)
-                characters[index] = textInfo.characterInfo[index].character;
-
-            return new string(characters);
-        }
-
-        private static string GetText(TextInfoRange range)
-        {
-            var characters = new char[range.CharacterCount];
-            int index = 0;
-            foreach (TMP_CharacterInfo characterInfo in range)
-                characters[index++] = characterInfo.character;
-
-            return new string(characters);
         }
     }
 }

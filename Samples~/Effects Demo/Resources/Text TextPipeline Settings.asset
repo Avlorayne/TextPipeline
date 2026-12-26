@@ -11,8 +11,9 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 0f384fc51f9244b096783af0d88d5580, type: 3}
   m_Name: Text TextPipeline Settings
-  m_EditorClassIdentifier:
+  m_EditorClassIdentifier: 
   sinkSequenceTypeNames:
+  - TextPipeline.Samples.HighlightSink, Assembly-CSharp
   - TextPipeline.Samples.TyperSink, Assembly-CSharp
   - TextPipeline.Samples.WaveSink, Assembly-CSharp
   - TextPipeline.Samples.ShakeSink, Assembly-CSharp

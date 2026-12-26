@@ -33,6 +33,7 @@ namespace TextPipeline
         }
 
         private readonly TextPipelinePostprocessor _postprocessor = new();
+        public SemanticModel LastAnalysis => _postprocessor.LastAnalysis;
         private readonly List<Coroutine> _sinkCoroutines = new();
         private ITextSource[] _textSources;
         private string _textCache;
@@ -91,6 +92,7 @@ namespace TextPipeline
         /// <summary>就绪时立即处理；未激活或处理重入时保留最新请求。</summary>
         public string SetOriginalText(string input, bool withPreProcessing = true, bool withPostProcessing = true)
         {
+            _postprocessor.LastAnalysis = null;
             input ??= string.Empty;
             bool changed = !hasOriginalText || originalText != input;
             originalText = input;
@@ -129,6 +131,7 @@ namespace TextPipeline
 #endif
                 if (withPreProcessing)
                 {
+                    using var sample = TextPipelinePostprocessor.Preprocess.Auto();
                     foreach (var source in _textSources)
                     {
                         if (source == null) continue;

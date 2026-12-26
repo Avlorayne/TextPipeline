@@ -1,72 +1,136 @@
+using System;
 using System.Collections.Generic;
-using System.Reflection;
 
 namespace TextPipeline.Postprocess
 {
-    /// <summary>
-    /// TMP 渲染结果的语法树节点。
-    /// <para><see cref="StartIndex"/> 与 <see cref="EndIndex"/> 是去除已收束标记后
-    /// 正式文本中的零基左闭右开区间。对于 <see cref="ContentNode"/>，该区间同时
-    /// 用于构造它的 <see cref="ContentNode.Content"/>。</para>
-    /// <para><see cref="BlockNode"/> 覆盖其内部正式文本；
-    /// <see cref="SingleMarkerNode"/> 没有正文，起止位置相等，表示正式文本中的
-    /// 一个插入点；<see cref="ContentNode"/> 覆盖正文字符。可见与不可见字符一并计入。</para>
-    /// </summary>
+    /// <summary>Half-open offsets in the parser input, before any markup removal.</summary>
+    public readonly struct InputSpan
+    {
+        public int StartIndex { get; }
+        public int EndIndex { get; }
+        public int Length => EndIndex - StartIndex;
+
+        internal InputSpan(int start, int end)
+        {
+            StartIndex = start;
+            EndIndex = end;
+        }
+
+        public override string ToString() => $"[{StartIndex},{EndIndex})";
+    }
+
     public abstract class Node
     {
-        public int StartIndex;
-        public int EndIndex;
-        public BlockNode Parent;
+        public int NodeId { get; }
+        public BlockNode Parent { get; }
+        public InputSpan InputSpan { get; private protected set; }
 
-        /// <summary>该节点覆盖的无标记 TMP 字符数。</summary>
-        public int CharacterCount => EndIndex - StartIndex;
-
-        /// <summary>此节点是否覆盖无标记 TMP characterInfo 中的指定下标。</summary>
-        public bool ContainsCharacterIndex(int characterIndex)
-            => characterIndex >= StartIndex && characterIndex < EndIndex;
+        internal Node(int id, BlockNode parent, InputSpan span)
+        {
+            NodeId = id;
+            Parent = parent;
+            InputSpan = span;
+        }
     }
 
     public class BlockNode : Node
     {
-        public string Markup;
-        public KeyValuePair<string, string>[] PropertyPairs;
-        public int ScopeNum = 0;
+        public string Markup { get; }
+        public string ScopeText { get; }
+        public IReadOnlyList<NamedValue> Properties { get; }
+        public IReadOnlyList<Node> Children { get; private set; }
+        public InputSpan OpeningSpan { get; }
+        public InputSpan? ClosingSpan { get; private set; }
 
-        public readonly List<Node> Children = new();
-        public ITextSinkBase PostProcessor;
+        internal BlockNode(int id, BlockNode parent, InputSpan opening, string markup, string scope,
+            NamedValue[] properties) : base(id, parent, default)
+        {
+            Markup = markup;
+            ScopeText = scope;
+            OpeningSpan = opening;
+            Properties = Array.AsReadOnly(properties);
+        }
 
-        public readonly List<ITextSinkBase> SignPost = new();
+        // The parser gives up its frame when publishing the children. Blocks close exactly once.
+        internal void Close(List<Node> children, int bodyEnd, InputSpan? closing)
+        {
+            if (Children != null) throw new InvalidOperationException("Block already closed.");
+            Children = children.AsReadOnly();
+            InputSpan = new InputSpan(OpeningSpan.EndIndex, bodyEnd);
+            ClosingSpan = closing;
+        }
     }
 
     public sealed class RootNode : BlockNode
     {
-        private readonly List<MarkupParseDiagnostic> diagnostics = new();
+        internal RootNode() : base(0, null, default, null, null, Array.Empty<NamedValue>()) { }
+    }
 
-        /// <summary>解析器在局部容错时记录的原始输入坐标诊断。</summary>
-        public IReadOnlyList<MarkupParseDiagnostic> Diagnostics => diagnostics;
+    public sealed class SingleMarkerNode : Node
+    {
+        public string Markup { get; }
+        public string MethodName { get; }
+        public string ScopeText { get; }
+        public ParsedParameters Parameters { get; }
 
-        internal void AddDiagnostic(MarkupParseErrorKind kind, int startIndex, int endIndex, string message)
+        internal SingleMarkerNode(int id, BlockNode parent, InputSpan span, string markup, string method,
+            string scope, ParsedParameters parameters) : base(id, parent, span)
         {
-            diagnostics.Add(new MarkupParseDiagnostic(kind, startIndex, endIndex, message));
+            Markup = markup;
+            MethodName = method;
+            ScopeText = scope;
+            Parameters = parameters;
         }
     }
 
-    public class SingleMarkerNode : Node
+    public sealed class ContentNode : Node
     {
-        public string Markup;
-        public string MethodName;
-        public KeyValuePair<string, string>[] ParamPairs;
-        public int ScopeNum = 0;
-        
-        public ITextSinkBase PostProcessor;
+        internal ContentNode(int id, BlockNode parent, InputSpan span) : base(id, parent, span) { }
     }
 
-    /// <summary>
-    /// 纯文本叶子。<see cref="Content"/> 是原始 TMP 文本信息在
-    /// <c>[StartIndex, EndIndex)</c> 内的受限视图，不复制字符或网格数据。
-    /// </summary>
-    public class ContentNode : Node
+    public enum ValueKind { String, Number, Boolean }
+
+    public readonly struct ParsedValue
     {
-        public TextInfoRange Content { get; internal set; }
+        public ValueKind Kind { get; }
+        public string Text { get; }
+        public InputSpan InputSpan { get; }
+
+        internal ParsedValue(ValueKind kind, string text, InputSpan span = default)
+        {
+            Kind = kind;
+            Text = text;
+            InputSpan = span;
+        }
+    }
+
+    public readonly struct NamedValue
+    {
+        public string Name { get; }
+        public ParsedValue Value { get; }
+
+        internal NamedValue(string name, ParsedValue value)
+        {
+            Name = name;
+            Value = value;
+        }
+    }
+
+    public readonly struct ParsedParameters
+    {
+        public static readonly ParsedParameters None = new(false, default, Array.Empty<NamedValue>());
+        public bool IsSingleValue { get; }
+        public ParsedValue SingleValue { get; }
+        public IReadOnlyList<NamedValue> NamedValues { get; }
+
+        private ParsedParameters(bool single, ParsedValue value, NamedValue[] named)
+        {
+            IsSingleValue = single;
+            SingleValue = value;
+            NamedValues = Array.AsReadOnly(named);
+        }
+
+        internal static ParsedParameters Single(ParsedValue value) => new(true, value, Array.Empty<NamedValue>());
+        internal static ParsedParameters Named(NamedValue[] values) => new(false, default, values);
     }
 }

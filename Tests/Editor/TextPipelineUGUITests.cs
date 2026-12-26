@@ -227,6 +227,66 @@ namespace TextPipeline.Editor.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Hosts_BindAfterTmpRichTextAndPassThroughForeignMarkup(bool useUgui)
+        {
+            var host = CreateHost(useUgui);
+            host.SetOriginalText("<b>A</b><unknown><ugi>Hello</ugi></unknown>");
+            Assert.That(host.textMesh.text, Is.EqualTo("<b>A</b><unknown>Hello</unknown>"));
+            Assert.That(ProbeSink.Runs.Single().text, Is.EqualTo("Hello"));
+            var model = useUgui ? ((TextPipelineUGUI)host).LastAnalysis : ((TextPipeline)host).LastAnalysis;
+            Assert.That(model.Tree.Input, Is.EqualTo("A<unknown><ugi>Hello</ugi></unknown>"));
+            Assert.That(model.Diagnostics, Is.Empty);
+            Assert.That(model.GetSpan(model.Tree.Nodes.OfType<BlockNode>().Single(n => n.Markup == "ugi")).ToString(),
+                Is.EqualTo("[10,15)"));
+
+            ProbeSink.Runs.Clear();
+            host.SetOriginalText("<ugi><b>A</b></ugi>");
+            Assert.That(host.textMesh.text, Is.EqualTo("<b>A</b>"));
+            Assert.That(host.textMesh.textInfo.characterInfo[0].style & FontStyles.Bold, Is.EqualTo(FontStyles.Bold));
+            Assert.That(ProbeSink.Runs.Single().text, Is.EqualTo("A"));
+
+            ProbeSink.Runs.Clear();
+            host.SetOriginalText("<ugi : label=true>A</ugi>");
+            Assert.That(host.textMesh.text, Is.EqualTo("A"));
+            Assert.That(ProbeSink.Runs, Is.Empty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Hosts_DoNotSliceAcrossRichTextInsideAMarker(bool useUgui)
+        {
+            var host = CreateHost(useUgui);
+            const string input = "<wa<b>ve>A</b></wave>";
+            host.SetOriginalText(input, false, false);
+            var layout = host.textMesh.textInfo;
+            string stream = MarkupTestLayout.GetText(layout);
+            TestContext.WriteLine(stream + " indices " +
+                string.Join(",", layout.characterInfo.Take(layout.characterCount).Select(c => c.index)));
+            Assert.That(stream, Is.EqualTo("<wave>A</wave>"));
+            Assert.That(layout.characterInfo[2].index + layout.characterInfo[2].stringLength, Is.EqualTo(3));
+            Assert.That(layout.characterInfo[3].index, Is.EqualTo(6));
+            Assert.That(() => host.SetOriginalText(input), Throws.ArgumentException.With.Message.Contains("mapping"));
+            Assert.That(host.textMesh.text, Is.EqualTo(input));
+            Assert.That(ProbeSink.Runs, Is.Empty);
+        }
+
+        private ITextPipeline CreateHost(bool useUgui)
+        {
+            if (useUgui) return CreatePipeline();
+            _object = new GameObject("TextPipeline test", typeof(RectTransform), typeof(Canvas));
+            _object.SetActive(false);
+            _object.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+            var text = _object.AddComponent<TextMeshProUGUI>();
+            text.font = TMP_Settings.defaultFontAsset;
+            var pipeline = _object.AddComponent<TextPipeline>();
+            pipeline.textMesh = text;
+            pipeline.processTextOnEnable = false;
+            _object.SetActive(true);
+            return pipeline;
+        }
+
         private TextPipelineUGUI CreatePipeline(bool active = true)
         {
             _object = new GameObject("TextPipelineUGUI test", typeof(RectTransform), typeof(Canvas));

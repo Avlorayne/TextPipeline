@@ -2,28 +2,56 @@ using System;
 using System.Linq;
 using TextPipeline.Postprocess;
 using TMPro;
+using Unity.Profiling;
 
 namespace TextPipeline
 {
     /// <summary>两种宿主共用的解析、实例生命周期和效果执行流程。</summary>
     internal sealed class TextPipelinePostprocessor
     {
+        internal static readonly ProfilerMarker Preprocess = new("TextPipeline.Preprocess");
+        private static readonly ProfilerMarker AuthoringLayout = new("TextPipeline.TMP.Authoring");
+        private static readonly ProfilerMarker FormalLayout = new("TextPipeline.TMP.Formal");
+        private static readonly ProfilerMarker Bind = new("TextPipeline.Bind");
+        private static readonly ProfilerMarker Build = new("TextPipeline.Build");
+        private static readonly ProfilerMarker PrepareSinks = new("TextPipeline.PrepareSinks");
+        private static readonly ProfilerMarker Execute = new("TextPipeline.Execute");
+        private static readonly ProfilerMarker Upload = new("TextPipeline.UpdateVertexData");
+
         private readonly InstanceTreeBuilder _instanceTreeBuilder = new();
+
+        public SemanticModel LastAnalysis { get; internal set; }
 
         public void Process(ITextPipeline host, string authoringText, Action<string> setTextAndUpdate)
         {
-            setTextAndUpdate(authoringText);
+            using (AuthoringLayout.Auto())
+                setTextAndUpdate(authoringText);
             MarkupParsePlan plan = TextInfoMarkupParser.Analyse(authoringText, host.textMesh.textInfo);
-            setTextAndUpdate(plan.FormalisedText);
-            RootNode tree = plan.Bind(host.textMesh.textInfo);
+            LastAnalysis = plan.Model;
+            using (FormalLayout.Auto())
+                setTextAndUpdate(plan.FormalisedText);
+            BoundDocument document;
+            using (Bind.Auto())
+                document = plan.Bind(host.textMesh.textInfo);
 
-            var sinks = SortSinks(_instanceTreeBuilder.Build(tree));
-            foreach (var sink in sinks)
-                sink.TextPipeline = host;
-            foreach (var sink in sinks)
-                PostProcessorExecute.Execute(sink, tree);
+            InstanceTree tree;
+            using (Build.Auto())
+                tree = _instanceTreeBuilder.Build(document);
+            ITextSinkBase[] sinks;
+            using (PrepareSinks.Auto())
+            {
+                sinks = SortSinks(tree.Sinks.ToArray());
+                foreach (var sink in sinks)
+                    sink.TextPipeline = host;
+            }
+            using (Execute.Auto())
+            {
+                foreach (var sink in sinks)
+                    PostProcessorExecute.Execute(sink, tree);
+            }
 
-            host.textMesh.UpdateVertexData(TMP_VertexDataUpdateFlags.All);
+            using (Upload.Auto())
+                host.textMesh.UpdateVertexData(TMP_VertexDataUpdateFlags.All);
         }
 
         internal static ITextSinkBase[] SortSinks(ITextSinkBase[] sinks)

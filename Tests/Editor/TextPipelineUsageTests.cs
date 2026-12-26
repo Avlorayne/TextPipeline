@@ -96,19 +96,20 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Execute_ReusesScopes_RestoresNestedProperties_AndPreventsSiblingWriteLeaks()
         {
-            var root = TextInfoMarkupParser.Parse(
+            var document = MarkupTestLayout.Bind(
                 "<audit : tone = \"outer\"><audit : tone = \"inner\">A</audit>B</audit>" +
                 "<audit : tone = \"sibling\">C</audit>" +
                 "<audit:mark(message:\"scope-one\") | scope = 1>" +
                 "<audit : tone = \"scope-one\" | scope = 1>D</audit>");
 
-            var sinks = new InstanceTreeBuilder().Build(root).Cast<AuditSink>().ToArray();
+            var tree = new InstanceTreeBuilder().Build(document);
+            var sinks = tree.Sinks.Cast<AuditSink>().ToArray();
 
             Assert.That(sinks, Has.Length.EqualTo(2),
                 "The default scope and scope=1 must receive separate instances.");
 
             foreach (var sink in sinks)
-                PostProcessorExecute.Execute(sink, root);
+                PostProcessorExecute.Execute(sink, tree);
 
             var defaultScopeSink = AuditSink.ProcessedContent.Single(item => item.text == "B").sink;
             var scopeOneSink = AuditSink.ProcessedContent.Single(item => item.text == "D").sink;
@@ -126,6 +127,34 @@ namespace TextPipeline.Editor.Tests
                 "The outer and sibling writes must be restored after their blocks finish.");
             Assert.That(scopeOneSink.Tone, Is.EqualTo("default"),
                 "Each scoped instance must be restored after its block finishes.");
+        }
+
+        [Test]
+        public void Execute_ForeignCandidatesAreContentAndInvalidBlocksAreTransparent()
+        {
+            var document = MarkupTestLayout.Bind(
+                "<audit>A<x>B</x>C<other:mark(\"x > y\")></orphan><x.foo>" +
+                "<audit : tone=true>D<audit : tone=\"valid\">E</audit></audit>" +
+                "<audit:mark(\"one\")><audit:mark(\"two\")></audit>");
+            var tree = new InstanceTreeBuilder().Build(document);
+            var sink = tree.Sinks.Single();
+            PostProcessorExecute.Execute(sink, tree);
+            Assert.That(string.Concat(AuditSink.ProcessedContent.Select(item => item.text)),
+                Is.EqualTo("A<x>B</x>C<other:mark(\"x > y\")></orphan><x.foo>DE"));
+            Assert.That(AuditSink.ProcessedContent.Last().tone, Is.EqualTo("valid"));
+            Assert.That(AuditSink.MarkerCalls.Select(call => call.message), Is.EqualTo(new[] { "one", "two" }));
+            Assert.That(document.Model.Diagnostics.Single().Kind, Is.EqualTo(MarkupParseErrorKind.Contract));
+        }
+
+        [Test]
+        public void Build_NoInactiveCachedSinkIsScheduledForInvalidInput()
+        {
+            var builder = new InstanceTreeBuilder();
+            var first = builder.Build(MarkupTestLayout.Bind("<audit>A</audit>"));
+            Assert.That(builder.Build(MarkupTestLayout.Bind("<audit : tone=true>B</audit>")).Sinks, Is.Empty);
+            Assert.That(builder.Build(MarkupTestLayout.Bind("<other>C</other>")).Sinks, Is.Empty);
+            var last = builder.Build(MarkupTestLayout.Bind("<audit>D</audit>"));
+            Assert.That(last.Sinks.Single(), Is.SameAs(first.Sinks.Single()));
         }
 
         [Test]
@@ -249,16 +278,17 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Build_CreatesOneInstancePerScopeWithinAParsedDocument()
         {
-            var root = TextInfoMarkupParser.Parse(
+            var document = MarkupTestLayout.Bind(
                 "<audit>A</audit><audit | scope = 0>B</audit><audit | scope = 2>C</audit>");
 
-            var sinks = new InstanceTreeBuilder().Build(root).Cast<AuditSink>().ToArray();
+            var tree = new InstanceTreeBuilder().Build(document);
+            var sinks = tree.Sinks.Cast<AuditSink>().ToArray();
 
             Assert.That(sinks, Has.Length.EqualTo(2));
-            Assert.That(((BlockNode)root.Children[0]).PostProcessor,
-                Is.SameAs(((BlockNode)root.Children[1]).PostProcessor));
-            Assert.That(((BlockNode)root.Children[2]).PostProcessor,
-                Is.Not.SameAs(((BlockNode)root.Children[0]).PostProcessor));
+            Assert.That(tree.GetProcessor(document.Root.Children[0]),
+                Is.SameAs(tree.GetProcessor(document.Root.Children[1])));
+            Assert.That(tree.GetProcessor(document.Root.Children[2]),
+                Is.Not.SameAs(tree.GetProcessor(document.Root.Children[0])));
         }
 
         [Test]
