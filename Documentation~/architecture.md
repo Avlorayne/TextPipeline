@@ -1,6 +1,6 @@
 # 架构与运行时原理
 
-本文面向希望深入理解 **Text Pipeline** 设计取舍、扩展核心或排查底层问题的开发者，说明其模块边界、双次排版契约、解析器架构、委托注册表、实例隔离机制以及当前已知行为边界。
+本文面向希望深入理解 **Text Pipeline** 设计取舍、扩展核心或排查底层问题的开发者，说明其模块边界、正式布局绑定契约、解析器架构、委托注册表、实例隔离机制以及当前已知行为边界。
 
 关于标记语言的正式语法与约束规则，请直接参阅 [language-design/](language-design/Lexical%20Structure.md)。
 
@@ -14,7 +14,7 @@
 
 | 程序集（`.asmdef`） | 平台 | 职责与核心文件 |
 | --- | --- | --- |
-| `TextPipeline` | 全平台 | 运行时核心：宿主接口与双组件（`ITextPipeline`、`TextPipeline`、`TextPipelineUGUI`、`TextPipelinePostprocessor`）、配置（`TextPipelineSettings`）、特性契约（`Attributes/`）、解析树与双次排版（`AnalyseTree/`）、注册与注入（`Registry/`）、实例化与调度（`Build&Execute/`） |
+| `TextPipeline` | 全平台 | 宿主接口与双组件（`ITextPipeline`、`TextPipeline`、`TextPipelineUGUI`、`TextPipelinePostprocessor`）、配置（`TextPipelineSettings`）、特性契约（`Attributes/`）、解析树与正式布局绑定（`AnalyseTree/`）、注册与注入（`Registry/`）、实例化与调度（`Build&Execute/`） |
 | `TextPipeline.Editor` | 仅 Editor | 编辑态工具：`TextPipelineProjectSettings`、`TextPipelineSettingsBaker`、`TextPipelineSettingsProvider`、`TextPipelineSettingsEditor`、`TextPipelineRuntimeSettingsEditor`、`TextPipelineUGUIEditor`、`ReadOnlyDrawer` |
 | `TextPipeline.Editor.Tests` | 仅 Editor（`UNITY_INCLUDE_TESTS`） | 解析器、注册表、性能/GC、建树、调度、配置烘焙、UGUI 入口与消费方契约测试 |
 | `TextPipeline.Runtime.Tests` | 全平台（`UNITY_INCLUDE_TESTS`） | 两种宿主组件的协程生命周期与取消验证 |
@@ -50,11 +50,11 @@ sequenceDiagram
         Src-->>Host: authoringText
     end
     opt withPostProcessing
-        Host->>TMP: text = authoringText & ForceMeshUpdate()
-        Host->>Parser: Analyse(authoringText, textMesh.textInfo)
+        Host->>TMP: UGUI ParseInputText() 或兼容路径 ForceMeshUpdate()
+        Host->>Parser: Analyse(authoringText, 输入字符数组及有效数量)
         Parser-->>Host: MarkupParsePlan (FormalisedText)
         Host->>TMP: text = FormalisedText & ForceMeshUpdate()
-        Host->>Parser: plan.Bind(textMesh.textInfo)
+        Host->>Parser: BindGenerated(label) 或 Bind(textMesh.textInfo)
         Parser-->>Host: BoundDocument (按需提供 TextInfoRange)
         Host->>Builder: Build(document) → InstanceTree (本次实例和路由)
         Host->>Host: SortSinks() (按 Sink Sequence 校验并排序)
@@ -69,16 +69,16 @@ sequenceDiagram
 
 关键源码位于 `TextPipelinePostprocessor.Process`：两种宿主组件共享完全一致的解析、实例化、排序与执行核心。
 
-## 4. 双次排版与 `MarkupParsePlan.Bind` 契约
+## 4. 双路径解析与正式布局绑定
 
-两种宿主都执行两轮真实 TMP 排版。原文、首轮字符序号和正式字符序号分别用于切片、语法定位和执行。
+原文 UTF-16 坐标用于切片，输入字符序号用于语法定位，剔除后的逻辑范围经绑定映射到正式字符序号。两条数据路径共享同一份剔除表。
 
-1. 首轮 `ForceMeshUpdate()` 让 TMP 解释自身富文本。`TextInfoMarkupParser.Analyse` 按有效字符数提取字符流，只解析一次。
+1. `TextPipelineUGUI` 调用 TMP 的 `ParseInputText()` 解释自身富文本，以 `m_totalCharacterCount` 为准。外挂式宿主、TMP 自定义预处理器及 Linked 模式保留首轮 `ForceMeshUpdate()`。两种入口都只运行一次语法解析。
 2. `SemanticAnalyzer` 按完整标签名确定归属。已注册标记均进入 `RemovedSpans`，只有通过契约校验的节点才有绑定。未注册标记保留，内部继续解析。
 3. 字符流路径跳过实际剔除区间，推算正式范围和预期字符指纹。原文路径用同一组区间和首轮 `index`、`stringLength` 生成 `FormalisedText`。每个标记内部必须连续，标记之间允许 TMP 富文本。越界、重叠、逆序或跨越富文本间隙均抛出 `ArgumentException`。
-4. 第二轮 TMP 排版后，`Bind` 先核对数量，再比对 `character`、`elementType`、`stringLength`、`spriteAsset` 和 `spriteIndex`。原文 `index` 会移动，不参与一致性比较。失败时停止构建，成功时返回引用正式排版的 `BoundDocument`。
+4. 宿主用 `ForceMeshUpdate()` 生成正式布局。完整首轮路径按数量与五字段严格绑定。轻量路径校验正式文本、预期 UTF-16 坐标、元素类型、长度、字符和 Sprite 身份，只允许[已验证的布局变化](refactor-plan/syntax-refactor-plan.md)。失败时停止构建，成功时由 `BoundDocument` 返回正式范围。发生截断时仅执行已校验的正文前缀，自动省略号与终止符不参与效果。
 
-例如仅注册 wave 时，`<b>A</b><wave>B</wave>` 生成 `<b>A</b>B`，正式字符为 AB，Wave 对应 `[1,2)`。两轮之间只保留计划所需的数据，无需手工构造临时 `TMP_TextInfo`。
+例如仅注册 wave 时，`<b>A</b><wave>B</wave>` 生成 `<b>A</b>B`，正式字符为 AB，Wave 对应 `[1,2)`。换文前只保留计划所需的数据，无需手工构造临时 `TMP_TextInfo`。
 
 ## 5. 解析器与语法树结构
 
@@ -91,7 +91,7 @@ sequenceDiagram
 | `SingleMarkerNode` | 整个单标记、方法名、参数形式与字面量 |
 | `ContentNode` | 普通正文区间 |
 
-`SyntaxTree.Diagnostics` 提供原始诊断。`SemanticModel.Diagnostics` 按归属过滤并合并契约诊断。两者都使用输入坐标。两个宿主的 `LastAnalysis` 公开最近一次分析，工具可直接读取。使用独立字符串时，调用 `SyntaxParser.Parse`、`SemanticAnalyzer.Analyse` 和 `SemanticModel.GetText()` 即可查看保留字符。
+`SyntaxTree.Diagnostics` 提供原始诊断。`SemanticModel.Diagnostics` 按归属过滤并合并契约诊断。两者都使用输入坐标。分析结果由调用方按需使用。Editor 测试通过夹具创建独立 TMP 组件，首轮排版后将原文与 `textInfo` 交给 `TextInfoMarkupParser.Analyse`。使用独立字符串时，调用 `SyntaxParser.Parse`、`SemanticAnalyzer.Analyse` 和 `SemanticModel.GetText()` 即可查看保留字符。
 
 `SemanticModel.GetSpan(node)` 提供正式范围。绑定与实例分配均不修改语法树。`BoundDocument.GetRange(node)` 的有效期受 TMP 当前排版限制。
 

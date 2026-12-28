@@ -11,7 +11,7 @@
 - 文法失败时只记录候选和恢复诊断，不创建节点。普通正文中的非标签起始 `<` 原样保留。
 - 文法成立的块一律入栈。契约失败仍保留节点，报告诊断，剔除标记并跳过自身效果，继续处理正文和子节点。
 - 未注册或名称无法确定的候选原文放行。只注册 wave 时，`<unknown><wave>Hello</wave></unknown>` 得到 `<unknown>Hello</unknown>`，Wave 仅作用于 Hello。
-- 原文映射无效或第二轮排版不一致时，无法安全定位字符，抛出 `ArgumentException` 并中止本次构建。
+- 原文映射无效或公开的严格 `Bind` 校验失败时，抛出 `ArgumentException`。UGUI 轻量路径遇到无法解释的正式字符变化时，抛出 `InvalidOperationException`。两种情况都会中止本次构建。
 
 ## E2. 错误分类（`MarkupParseErrorKind`）
 

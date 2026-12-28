@@ -31,7 +31,6 @@ namespace TextPipeline
         TMP_Text ITextPipeline.textMesh => textMesh;
         private ITextSource[] _textSources;
         private readonly TextPipelinePostprocessor _postprocessor = new();
-        public SemanticModel LastAnalysis => _postprocessor.LastAnalysis;
         private readonly List<Coroutine> _sinkCoroutines = new();
 
         private string _textCache;
@@ -90,7 +89,6 @@ namespace TextPipeline
             bool withPreProcessing = true,
             bool withPostProcessing = true)
         {
-            _postprocessor.LastAnalysis = null;
             CancelSinkRuns();
             if (_textSources == null || textMesh == null)
                 FindAllComponents();

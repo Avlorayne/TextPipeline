@@ -13,15 +13,8 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace TextPipeline.Runtime.Tests
 {
-    [Category("Performance")]
-    public sealed class TextUpdatePerformanceTests
+    public abstract class TextUpdateFixture
     {
-        private static readonly string[] Stages =
-        {
-            "Preprocess", "TMP.Authoring", "Extract", "Parse", "Semantic", "Formalise",
-            "TMP.Formal", "Bind", "Build", "PrepareSinks", "Execute", "UpdateVertexData"
-        };
-
         private static readonly FieldInfo Settings = typeof(TextPipelineSettings)
             .GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic);
         private TextPipelineSettings _previous, _settings;
@@ -71,7 +64,7 @@ namespace TextPipeline.Runtime.Tests
             MarkupRegistry.RegisterMarkups(new[] { typeof(LiftSink).Assembly });
         }
 
-        private void Register(string field, Type type)
+        protected void Register(string field, Type type)
         {
             var names = typeof(TextPipelineSettings).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic);
             ((List<string>)names.GetValue(_settings)).Add(type.AssemblyQualifiedName);
@@ -85,7 +78,7 @@ namespace TextPipeline.Runtime.Tests
             UnityEngine.Object.DestroyImmediate(_settings);
         }
 
-        private ITextPipeline CreateHost(bool inherited)
+        protected ITextPipeline CreateHost(bool inherited)
         {
             _canvas = new GameObject("Update benchmark", typeof(RectTransform), typeof(Canvas));
             _canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
@@ -118,6 +111,17 @@ namespace TextPipeline.Runtime.Tests
             go.SetActive(true);
             return host;
         }
+
+    }
+
+    [Category("Performance")]
+    public sealed class TextUpdatePerformanceTests : TextUpdateFixture
+    {
+        private static readonly string[] Stages =
+        {
+            "Preprocess", "TMP.Authoring", "Extract", "Parse", "Semantic", "Formalise",
+            "TMP.Formal", "Bind", "Build", "PrepareSinks", "Execute", "UpdateVertexData"
+        };
 
         private static string Repeat(string value, int count) => string.Concat(Enumerable.Repeat(value, count));
 
@@ -158,7 +162,11 @@ namespace TextPipeline.Runtime.Tests
             try { host.SetOriginalText(a); }
             finally { tmp.OnPreRenderText -= Capture; }
             Assert.AreEqual(formal, tmp.text);
-            Assert.AreEqual(new[] { authoring.Replace("<b>", "").Replace("</b>", "").Length, visible.Length }, layouts);
+            int inputLength = authoring.Replace("<b>", "").Replace("</b>", "").Length;
+            var expectedLayouts = inherited
+                ? new[] { visible.Length }
+                : new[] { inputLength, visible.Length };
+            Assert.AreEqual(expectedLayouts, layouts);
             Assert.AreEqual(scenario == "plain" ? 0 : 1, LiftSink.Calls);
             Assert.AreEqual(scenario != "plain", LiftSink.Moved > 0);
 
@@ -189,7 +197,8 @@ namespace TextPipeline.Runtime.Tests
             Assert.GreaterOrEqual(other, 0, "Marker timings exceed wall time. Check units or overlapping samples.");
             var log = new StringBuilder("[UpdatePerf] ");
             log.Append(inherited ? "UGUI " : "Attached ").Append(scenario)
-                .Append($" chars={layouts[0]}/{layouts[1]} n={iterations}");
+                .Append($" chars={inputLength}/{visible.Length}")
+                .Append($" layouts={layouts.Count} n={iterations}");
             void Add(string key, double value) => log.Append(' ').Append(key).Append('=')
                 .Append(value.ToString("F3", CultureInfo.InvariantCulture));
             Add("control", control[samples / 2]);
@@ -197,6 +206,67 @@ namespace TextPipeline.Runtime.Tests
             for (int i = 0; i < Stages.Length; i++) Add(Stages[i], median.Values[i]);
             Add("other", other);
             Debug.Log(log.ToString());
+        }
+
+        // The identity preprocessor selects the compatibility path without changing the input.
+        private sealed class Identity : ITextPreprocessor
+        {
+            public string PreprocessText(string text) => text;
+        }
+
+        [TestCase("short"), TestCase("plain"), TestCase("sparse"), TestCase("dense"), TestCase("rich")]
+        public void CompareAuthoringPaths(string scenario)
+        {
+            var host = CreateHost(true);
+            var tmp = host.textMesh;
+            var identity = new Identity();
+            string a = Input(scenario), b = a.Replace('A', 'B');
+            int iterations = scenario == "short" ? 40 : 8;
+            const int pairs = 9;
+            var full = new double[pairs];
+            var light = new double[pairs];
+            var savings = new double[pairs];
+
+            double WindowTime(bool compatibility)
+            {
+                tmp.textPreprocessor = compatibility ? identity : null;
+                host.SetOriginalText(b);
+                host.SetOriginalText(a);
+                long start = Stopwatch.GetTimestamp();
+                for (int j = 0; j < iterations; ++j)
+                    host.SetOriginalText((j & 1) == 0 ? b : a);
+                return (Stopwatch.GetTimestamp() - start) * 1e6 / Stopwatch.Frequency / iterations;
+            }
+
+            int callbacks = 0;
+            void Capture(TMP_TextInfo _) => callbacks++;
+            tmp.OnPreRenderText += Capture;
+            try
+            {
+                tmp.textPreprocessor = identity;
+                host.SetOriginalText(a);
+                string formal = tmp.text;
+                Assert.AreEqual(2, callbacks);
+                callbacks = 0;
+                tmp.textPreprocessor = null;
+                host.SetOriginalText(a);
+                Assert.AreEqual(1, callbacks);
+                Assert.AreEqual(formal, tmp.text);
+            }
+            finally { tmp.OnPreRenderText -= Capture; }
+            for (int i = 0; i < pairs; i++)
+            {
+                if ((i & 1) == 0) full[i] = WindowTime(true);
+                light[i] = WindowTime(false);
+                if ((i & 1) != 0) full[i] = WindowTime(true);
+                savings[i] = 100 * (1 - light[i] / full[i]);
+            }
+            Array.Sort(full);
+            Array.Sort(light);
+            Array.Sort(savings);
+            int mid = pairs / 2;
+            Debug.Log(FormattableString.Invariant(
+                $"[UpdatePair] {scenario} full={full[mid]:F3} light={light[mid]:F3} saving={savings[mid]:F2}%"));
         }
 
         private sealed class Window

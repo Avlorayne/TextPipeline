@@ -843,8 +843,7 @@ namespace TextPipeline.Samples
                 DemoTrace.Record("Playground exception: " + ex.Message, DemoTraceCategory.Diagnostic);
             }
 
-            _diagnostics.Inspect(raw, previewAfterSources, activePipeline.textMesh.text,
-                _playgroundUseUGUI ? _playgroundUgui.LastAnalysis : _playgroundComponentPipeline.LastAnalysis, runtimeError);
+            _diagnostics.Inspect(raw, previewAfterSources, activePipeline.textMesh, runtimeError);
         }
 
         private void RefreshPlayground()
@@ -864,8 +863,7 @@ namespace TextPipeline.Samples
             }
             var raw = _playgroundInput.text ?? string.Empty;
             var player = _playgroundPlayerInput != null ? _playgroundPlayerInput.text : _host.playerName;
-            _diagnostics.Inspect(raw, PreviewPreprocess(raw, player), activePipeline.textMesh.text,
-                _playgroundUseUGUI ? _playgroundUgui.LastAnalysis : _playgroundComponentPipeline.LastAnalysis, runtimeError);
+            _diagnostics.Inspect(raw, PreviewPreprocess(raw, player), activePipeline.textMesh, runtimeError);
         }
 
         private string PreviewPreprocess(string raw, string player)

@@ -41,6 +41,8 @@ namespace TextPipeline.Postprocess
             {
                 var binding = document.Model.GetBinding(node);
                 if (binding == null) continue;
+                if (document.IsTruncated && !document.ContainsAnchor(document.Model.GetSpan(node).StartIndex))
+                    continue;
                 string name = node is BlockNode block ? block.Markup : ((SingleMarkerNode)node).Markup;
                 int scope = binding.ScopeNum;
                 ITextSinkBase sink;

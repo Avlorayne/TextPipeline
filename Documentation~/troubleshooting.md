@@ -8,7 +8,7 @@
 | 运行时抛出 `InvalidOperationException`：`解析到了未在 TextPipelineSettings 的 Sink Sequence 中配置的 Sink 类型` | 文本引用了已注册标签，但对应 Sink 类型未加入 **Sink Sequence** | 打开 **Edit > Project Settings > Text Pipeline**，把报错列出的全部类型加入 **Sink Sequence**，再重新运行。 |
 | 运行时抛出 `KeyNotFoundException`（来自 `SortSources`） | 宿主对象或其子层级挂了 `ITextSource` 组件，但该类型未加入 **Source Sequence** | 打开 **Edit > Project Settings > Text Pipeline**，在 **Source Sequence** 添加缺失的 Source 类型。 |
 | 标签原文显示 | 标签名未注册或无法识别 | 核对大小写和所属程序集。自定义程序集需调用 `MarkupRegistry.RegisterMarkups` 一次性注册全部 Sink 程序集。 |
-| 标记消失但自身效果未执行 | 已注册标签的语法、属性或方法契约无效 | 在宿主的 `LastAnalysis.Diagnostics` 检查首轮字符位置、类型和必填项。 |
+| 标记消失但自身效果未执行 | 已注册标签的语法、属性或方法契约无效 | 用独立 TMP 组件对预处理后的原文排版，通过 `TextInfoMarkupParser.Analyse(source, label.textInfo).Model.Diagnostics` 检查首轮字符位置、类型和必填项。 |
 | 抛出 Invalid TMP mapping | 标记内存在不连续或越界的原文映射 | 将 TMP 富文本移到标记外部或块正文内，如 `<wave><b>A</b></wave>`。 |
 | 进入 Play 或构建时抛出 `BuildFailedException`：`存在多个同名 Resources 配置` | 工程内有 2 个及以上路径以 `/Resources/Text TextPipeline Settings.asset` 结尾的资产（常见于导入了带配置的示例包） | 在 Project 搜索 `t:TextPipelineSettings`，仅保留一份（若想沿用某份配置，先在它的 Inspector 点击 **将此配置导入 Project Settings**，再删掉多余副本）。 |
 | 进入 Play 或构建时抛出 `BuildFailedException`：`烘焙路径已被其他资产占用` | `Assets/Resources/Text TextPipeline Settings.asset` 路径下存在非 `TextPipelineSettings` 类型的资产 | 移动或删除占用了该路径的其他资产后重新烘焙。 |

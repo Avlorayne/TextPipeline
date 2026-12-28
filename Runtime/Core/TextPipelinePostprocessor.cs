@@ -20,19 +20,30 @@ namespace TextPipeline
 
         private readonly InstanceTreeBuilder _instanceTreeBuilder = new();
 
-        public SemanticModel LastAnalysis { get; internal set; }
-
         public void Process(ITextPipeline host, string authoringText, Action<string> setTextAndUpdate)
         {
-            using (AuthoringLayout.Auto())
-                setTextAndUpdate(authoringText);
-            MarkupParsePlan plan = TextInfoMarkupParser.Analyse(authoringText, host.textMesh.textInfo);
-            LastAnalysis = plan.Model;
+            var label = host as TextPipelineUGUI;
+            bool lightweight = label != null && label.CanParseAuthoring;
+            MarkupParsePlan plan;
+            if (lightweight)
+            {
+                int count;
+                using (AuthoringLayout.Auto())
+                    count = label.ParseAuthoring(authoringText);
+                plan = TextInfoMarkupParser.Analyse(authoringText, label.textInfo.characterInfo, count);
+            }
+            else
+            {
+                using (AuthoringLayout.Auto())
+                    setTextAndUpdate(authoringText);
+                plan = TextInfoMarkupParser.Analyse(authoringText, host.textMesh.textInfo);
+            }
             using (FormalLayout.Auto())
                 setTextAndUpdate(plan.FormalisedText);
+            if (lightweight && !label.CanBindGeneratedLayout) return;
             BoundDocument document;
             using (Bind.Auto())
-                document = plan.Bind(host.textMesh.textInfo);
+                document = lightweight ? plan.BindGenerated(label) : plan.Bind(host.textMesh.textInfo);
 
             InstanceTree tree;
             using (Build.Auto())

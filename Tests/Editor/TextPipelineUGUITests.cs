@@ -227,19 +227,30 @@ namespace TextPipeline.Editor.Tests
             }
         }
 
+        private const string MixedMarkup = "<b>A</b><unknown><ugi>Hello</ugi></unknown>";
+
+        [Test]
+        public void Analyse_ProjectsRegisteredBlockAfterTmpRichTextAndForeignMarkup()
+        {
+            var label = CreateAuthoringLabel();
+            _object.SetActive(true);
+            label.text = MixedMarkup;
+            label.ForceMeshUpdate();
+            var model = TextInfoMarkupParser.Analyse(MixedMarkup, label.textInfo).Model;
+            Assert.That(model.Tree.Input, Is.EqualTo("A<unknown><ugi>Hello</ugi></unknown>"));
+            Assert.That(model.Diagnostics, Is.Empty);
+            Assert.That(model.GetSpan(model.Tree.Nodes.OfType<BlockNode>().Single(n => n.Markup == "ugi")).ToString(),
+                Is.EqualTo("[10,15)"));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void Hosts_BindAfterTmpRichTextAndPassThroughForeignMarkup(bool useUgui)
         {
             var host = CreateHost(useUgui);
-            host.SetOriginalText("<b>A</b><unknown><ugi>Hello</ugi></unknown>");
+            host.SetOriginalText(MixedMarkup);
             Assert.That(host.textMesh.text, Is.EqualTo("<b>A</b><unknown>Hello</unknown>"));
             Assert.That(ProbeSink.Runs.Single().text, Is.EqualTo("Hello"));
-            var model = useUgui ? ((TextPipelineUGUI)host).LastAnalysis : ((TextPipeline)host).LastAnalysis;
-            Assert.That(model.Tree.Input, Is.EqualTo("A<unknown><ugi>Hello</ugi></unknown>"));
-            Assert.That(model.Diagnostics, Is.Empty);
-            Assert.That(model.GetSpan(model.Tree.Nodes.OfType<BlockNode>().Single(n => n.Markup == "ugi")).ToString(),
-                Is.EqualTo("[10,15)"));
 
             ProbeSink.Runs.Clear();
             host.SetOriginalText("<ugi><b>A</b></ugi>");
@@ -272,14 +283,20 @@ namespace TextPipeline.Editor.Tests
             Assert.That(ProbeSink.Runs, Is.Empty);
         }
 
-        private ITextPipeline CreateHost(bool useUgui)
+        private TextMeshProUGUI CreateAuthoringLabel()
         {
-            if (useUgui) return CreatePipeline();
             _object = new GameObject("TextPipeline test", typeof(RectTransform), typeof(Canvas));
             _object.SetActive(false);
             _object.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             var text = _object.AddComponent<TextMeshProUGUI>();
             text.font = TMP_Settings.defaultFontAsset;
+            return text;
+        }
+
+        private ITextPipeline CreateHost(bool useUgui)
+        {
+            if (useUgui) return CreatePipeline();
+            var text = CreateAuthoringLabel();
             var pipeline = _object.AddComponent<TextPipeline>();
             pipeline.textMesh = text;
             pipeline.processTextOnEnable = false;

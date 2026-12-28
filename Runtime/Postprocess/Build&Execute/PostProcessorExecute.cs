@@ -15,6 +15,7 @@ namespace TextPipeline.Postprocess
             var model = document.Model;
             var steps = new List<TextSegment>();
             Visit(document.Root, MarkupInject.GetSinkSnapshot(sink), false);
+            if (steps.Count == 0 && document.IsTruncated) return;
 
             if (sink is ITextSink normalSink)
                 normalSink.PostProcess(steps.ToArray());
@@ -30,8 +31,9 @@ namespace TextPipeline.Postprocess
                     var span = model.GetSpan(child);
                     // A block covers its body. Retained opening/closing tags and recovered
                     // candidates without a node occupy the gaps between child ranges.
-                    if (active && cursor < span.StartIndex)
+                    if (active && cursor < span.StartIndex && document.ContainsAnchor(cursor))
                         steps.Add(new TextSegment(properties, document.GetRange(cursor, span.StartIndex)));
+                    if (!document.ContainsAnchor(span.StartIndex)) return;
                     cursor = span.EndIndex;
 
                     if (child is BlockNode block)
@@ -52,7 +54,7 @@ namespace TextPipeline.Postprocess
                         steps.Add(new TextSegment(properties, document.GetRange(child)));
                 }
 
-                if (active && cursor < body.EndIndex)
+                if (active && cursor < body.EndIndex && document.ContainsAnchor(cursor))
                     steps.Add(new TextSegment(properties, document.GetRange(cursor, body.EndIndex)));
             }
         }

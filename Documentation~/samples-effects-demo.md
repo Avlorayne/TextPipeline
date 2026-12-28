@@ -27,7 +27,7 @@
 | `Sinks/RevealSinks.cs` | `SerialRevealSink`、`ParallelRevealSink`（手动 `MoveNext()` 交错推进）与 `RevealAnimation` |
 | `UI/DemoTheme.cs` | 统一配色与布局尺寸常量（适配 `1280×720` 参考分辨率） |
 | `UI/DemoUiFactory.cs` | 基于 `LayoutGroup` / `ContentSizeFitter` / `Scrollbar` 的 UI 与双宿主卡片工厂 |
-| `UI/DemoDiagnosticsPanel.cs` | 读取宿主的 `LastAnalysis` 实时展示 AST 节点计数、容错诊断、预处理结果与 `FormalisedText` |
+| `UI/DemoDiagnosticsPanel.cs` | 用独立 TMP 组件分析预处理预览文本，展示 AST 节点计数和诊断。正式文本直接读取当前宿主的 `textMesh.text`。预览关闭换行和截断，可能与实际布局有差异。 |
 | `UI/DemoShellView.cs` | 顶部操作栏、左侧分页导航、中间 Showcase/Playground 视图与右侧 **Execution Trace** 抽屉 |
 | `Editor/EffectsDemoSettingsSetup.cs` | 导入后与进入 Play 前自动补齐 9 个 Sink（`HighlightSink` 排在首位）与 2 个 Source（不覆盖用户已有顺序）；手动菜单：**Tools > Text Pipeline > Configure Effects Demo** |
 | `Resources/Text TextPipeline Settings.asset` | 示例附带的 `Resources` 运行时配置（含 9 个 Sink 与 2 个 Source） |

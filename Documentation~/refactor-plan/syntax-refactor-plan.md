@@ -8,9 +8,9 @@
 
 同一份输入字符流应产生相同的只读语法树、候选顺序、输入区间和结构诊断记录。更换注册表后，标签归属、实际剔除表、正式文本、正式字符范围、保留字符指纹和面向作者的诊断都可能变化。
 
-**运行时保留两轮真实 TMP 排版和两条数据路径。** 首轮 TMP 先解释自身富文本，TextPipeline 只在得到的字符流上识别自定义标签。语义层确认实际剔除集合后，字符流路径推算正式范围和预期字符序列，原文路径用同一集合反查并切除原文区间。第二轮 TMP 排版结果必须通过 `Bind` 校验才能构建实例。
+**运行时保留两条数据路径，正式排版决定执行范围。** TMP 先解释自身富文本，TextPipeline 只在得到的字符流上识别自定义标签。语义层确认实际剔除集合后，字符流路径推算逻辑范围和预期字符序列，原文路径用同一集合反查并切除原文区间。正式排版通过绑定校验后才能构建实例。
 
-保留 Superpower 标签组合子、正文扫描、按标签名配对的栈和四类节点。继续由下游为每个 Sink 生成有序的 `TextSegment[]`。本次只定义语法树及其交付边界，不改变段粒度、作用域路由、执行顺序或生命周期。
+保留 Superpower 标签组合子、正文扫描、按标签名配对的栈和四类节点。本篇只定义语法树及其交付边界。下游按 Mode 组织正文段和方法段，路由与排序见[实例构建与执行方案](build-execute-refactor-plan.md)。以下节点表描述现有语法。Mode 的标签写法、缺省和继承规则尚待确定。
 
 ### 先确定哪些字符留下
 
@@ -44,18 +44,18 @@
 ## 2. 语法、语义和正式文本生成
 
 ```text
-预处理原文 → 首轮 TMP 真实排版 → 输入字符流 → SyntaxParser.Parse → 只读树与候选
+预处理原文 → TMP 输入解析或完整排版 → 输入字符流 → SyntaxParser.Parse → 只读树与候选
 注册表 + 只读树与候选 → SemanticModel → 实际剔除表（输入区间）
     ├─ 字符流路径：首轮字符 + 剔除表 → 正式范围与预期字符序列
     └─ 原文路径：首轮映射 + 剔除表 → 校验原文区间 → 原文切片 → FormalisedText
-FormalisedText → 第二轮 TMP 真实排版 → Bind 对照预期字符序列 → BoundDocument
+FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundDocument
 ```
 
 **纯语法入口**为 `SyntaxParser.Parse(string characterStream)`。单元测试可直接传字符串，不需要 TMP、注册表或模拟字符快照。独立字符串解析按需通过输入区间提供正文视图。需要查看剔除后的正文时，先按指定注册表生成保留区间。字符串入口不模拟 TMP 富文本或网格。
 
-**运行时入口**沿用 [TextPipelinePostprocessor.Process](../../Runtime/Core/TextPipelinePostprocessor.cs) 的两次排版顺序。[Analyse](../../Runtime/Postprocess/AnalyseTree/TextInfoMarkupParser.cs) 按首轮 `characterCount` 提取字符流，只调用一次语法解析器。原文路径直接使用首轮 `index`、`stringLength` 和实际剔除表，不再对预处理原文做文法解析。第二轮排版可能复用同一组件的字符数组，所以必须在换文前完成反查、切片和预期序列提取。同树更换注册表时，需用对应的首轮数据重新计算两条路径的结果。
+**运行时入口**由 [TextPipelinePostprocessor.Process](../../Runtime/Core/TextPipelinePostprocessor.cs) 选择。继承式 `TextPipelineUGUI` 直接调用 `ParseInputText()` 并读取 `m_totalCharacterCount`，此时 `textInfo.characterCount` 可能仍属于上一张网格。外挂式宿主、配置了 TMP `textPreprocessor` 或使用 Linked 溢出模式的组件沿用首轮完整排版，读取 `textInfo.characterCount`。两种入口都只调用一次语法解析器。正式排版会复用同一组件的数组，换文前必须完成反查、切片和预期序列提取。同树更换注册表时，需用对应的首轮数据重新计算两条路径的结果。
 
-**已移除的临时容器**仅指旧版 `ParseSource` 经 `CreateFormalTextInfo` 手工创建、供 `ContentNode.Content` 临时引用的无网格 `TMP_TextInfo`。只读树只记录输入范围，正式正文视图等绑定成功后再提供。两轮真实排版、首轮反查能力和预期字符序列都保留。
+**字符快照**只保存绑定需要的指纹。运行时无需手工创建无网格的 `TMP_TextInfo`。语法树只记录输入范围，语义模型保存逻辑范围，绑定成功后由独立的 `BoundDocument` 提供正式正文视图。
 
 | 现有实现 | 处理方式 |
 | --- | --- |
@@ -136,7 +136,7 @@ FormalisedText → 第二轮 TMP 真实排版 → Bind 对照预期字符序列 
 
 **字符流路径**按输入顺序跳过剔除区间，累计保留字符数。令 `F(i)` 为 `[0,i)` 中保留的字符数，输入区间 `[a,b)` 映射为 `[F(a),F(b))`。块映射其内部区间，被消费的单标记映射为零长位置。映射可按序累计，无需为每个字符分配索引对象。
 
-遇到未知块时依次处理开始标记、子节点和显式结束标记。放行标记按普通正文参与有效祖先的效果，每个保留字符只计一次。按相同顺序为每个保留字符保存一条五字段指纹，组成预期字符序列，减少完整 `TMP_CharacterInfo` 的重复复制。
+遇到未知块时依次处理开始标记、子节点和显式结束标记。放行标记按普通正文参与有效祖先的效果，每个保留字符只计一次。按相同顺序为每个保留字符保存五字段指纹和预期正式坐标，减少完整 `TMP_CharacterInfo` 的重复复制。
 
 **原文路径**用首轮字符的 `index` 和 `stringLength` 反查每个待剔除标记的 UTF-16 区间。通过下述检查后，仅拼接预处理原文中未删除的切片，得到 `FormalisedText`。上例得到 `<b>A</b>B`，预期字符序列对应 AB。TMP 富文本和放行标记均保留原始拼写。
 
@@ -152,11 +152,17 @@ FormalisedText → 第二轮 TMP 真实排版 → Bind 对照预期字符序列 
 
 **Unity 实测**。在 Unity 2022.3.62f3c1 和 TMP 3.0.9 下，两个宿主都将 `<wa<b>ve>A</b></wave>` 排成 `<wave>A</wave>`。`a` 的原文终点为 3，`v` 的起点为 6。直接切除 `[0,9)` 会误删 `<b>`。现在 `Analyse` 在切片前抛出 `ArgumentException`，宿主保留本轮输入。见 [两个宿主的映射测试](../../Tests/Editor/TextPipelineUGUITests.cs#L258)。
 
-### 5.3. 第二轮排版与绑定
+### 5.3. 正式排版与绑定
 
-宿主将 `FormalisedText` 交给 TMP 正式排版。[Bind](../../Runtime/Postprocess/AnalyseTree/TextInfoMarkupParser.cs) 先核对有效字符数量，再按顺序逐项比较 `character`、`elementType`、`stringLength`、`spriteAsset`、`spriteIndex`。删除标记会改变后续字符的原文 `index`，该字段只用于首轮反查，不参与跨轮比较。字符一致性校验无法保证样式一致，因此仍需要 §5.2 的检查。
+宿主始终用 `ForceMeshUpdate()` 生成正式布局。公开的 [Bind(TMP_TextInfo)](../../Runtime/Postprocess/AnalyseTree/TextInfoMarkupParser.cs) 和完整首轮路径保持严格校验，要求字符数及 `character`、`elementType`、`stringLength`、`spriteAsset`、`spriteIndex` 一致，不直接比较原始 `index`。
 
-校验失败时不发布绑定结果，不构建实例或租用 Sink。成功后由独立的 `BoundDocument` 引用本次语义结果、正式范围与正式 `TMP_TextInfo`，按需提供普通正文及放行标记的 `TextInfoRange`，不回写 AST。失败的绑定不修改已有结果。绑定视图仍受所引用 TMP 数据的生命周期限制。
+轻量路径由宿主在正式排版完成后调用 `BindGenerated`。先核对正式文本和字符数，若发生截断则先识别 TMP 生成的末尾，再校验保留前缀。每个字符的预期正式坐标为输入 `index` 减去之前已删除的原文 UTF-16 长度。字符、坐标、长度和元素类型必须对应。仅 Sprite 比较资源及索引，避免普通字符槽位残留的 Sprite 数据造成误判。
+
+允许 `firstVisibleCharacter` 之前的字符变为 U+200B，以及软连字符在实际换行处变为短横线。只有 TMP 报告截断且模式为 Truncate 或 Ellipsis 时，才允许空布局或带 U+0003 终止符的截断结果。Ellipsis 的非空显示尾部还须识别 U+2026。拒绝输入中的 U+0003。任何无法解释的差异都在 Build 前终止，禁止遇到错误时按较短长度直接配对。
+
+通过逐位校验的正文前缀长度记为 K。逻辑范围 `[s,e)` 映射为 `[min(s,K),min(e,K))`。例如 `AB <lift>CDEFGHIJ</lift> and more.` 排成 `AB CD…\u0003` 时 K 为 5，Lift 只作用于 CD。自动省略号和终止符不继承效果，手写省略号仍属于正文。截断点及其后的方法不执行，未截断时保留文末方法。字符一致性无法保证样式一致，仍需要 §5.2 的检查。
+
+校验失败时不发布绑定结果，不构建 Sink。成功后由独立的 `BoundDocument` 引用本次语义结果、正式范围与正式 `TMP_TextInfo`，按需提供普通正文及放行标记的 `TextInfoRange`，不回写 AST。失败的绑定不修改已有结果。绑定视图仍受所引用 TMP 数据的生命周期限制。
 
 ## 6. 分步迁移（原计划）
 
@@ -178,10 +184,11 @@ FormalisedText → 第二轮 TMP 真实排版 → Bind 对照预期字符序列 
 | 恢复 | 覆盖引号内 `>`、转义引号、错位闭合、输入末尾闭合。检查未注册或名称不明的候选原文保留，空串和连续错误均能结束 |
 | 顺序 | 两个同位置指令、空块、指令前后正文按原序出现。普通正文与放行标记在正式字符流中合起来无重叠、无缺口，长度之和等于指纹数 |
 | 语义衔接 | `<required>bad</required>` 只报缺少 title。未知方法、重复属性、类型错误保留语法节点，禁止产生自身效果。单值绑定只在语义测试断言参数名 |
-| 两轮排版 | 两个宿主都在首轮 TMP 字符流上解析一次。已注册 wave 时，`<b>A</b><wave>B</wave>` 生成 `<b>A</b>B`，预期 AB，B 的原文 `index` 改变仍绑定成功，Wave 覆盖 `[1,2)` |
+| 两种宿主 | 常规 UGUI 只生成一次正式网格，外挂式保留两轮排版。已注册 wave 时，`<b>A</b><wave>B</wave>` 生成 `<b>A</b>B`，预期 AB，B 的原文 `index` 改变仍绑定成功，Wave 覆盖 `[1,2)` |
+| 轻量绑定 | 真实 TMP 覆盖换行、隐藏前缀、Sprite、截断、空布局、跨截断点文本及方法。篡改正式坐标、字符、长度、数量或 Sprite 索引必须阻止效果执行 |
 | 合法富文本 | `<wave><b>A</b></wave>` 生成 `<b>A</b>`，验证 A 仍加粗。另覆盖连续映射中的非单位 `stringLength` 和 sprite |
 | 不连续映射 | 构造标记内部有间隙的首轮映射，断言切片前报错、无部分删除、无实例构建。另测重叠和越界。两个宿主实测 §5.2 示例，先记录首轮字符和位置，若拼成 wave 则必须拒绝。两个宿主均已验证 |
-| 绑定失败 | 分别改变数量及五个指纹字段中的任一项，验证先检查数量、失败不构建实例且不租用 Sink |
+| 绑定失败 | 分别改变数量及五个指纹字段中的任一项，验证先检查数量、失败不构建实例且不启动执行 |
 | 字符串入口 | 不依赖 TMP 也能查看正文切片。按注册表生成的正文视图包含放行标记，不创建临时网格 |
 | 只读性 | 同树绑定两份独立的正式 TMP 数据，修改 A 的范围只影响 A。失败的第三次绑定不破坏前两次结果 |
 

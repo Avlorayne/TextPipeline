@@ -7,12 +7,13 @@ namespace TextPipeline.Samples
 {
     /// <summary>
     /// Playground 专用的只读诊断与语法树摘要面板。
-    /// 使用本次首轮 TMP 排版后的语法树和语义诊断。
+    /// 用独立的 TMP 标签预览分析结果，避免改写正在渲染的文本和网格。
     /// </summary>
     internal sealed class DemoDiagnosticsPanel
     {
         private readonly TMP_Text _summaryText;
         private readonly TMP_Text _bodyText;
+        private TextMeshProUGUI _preview;
         private readonly StringBuilder _builder = new(512);
 
         public DemoDiagnosticsPanel(Transform parent)
@@ -42,8 +43,35 @@ namespace TextPipeline.Samples
                 richText: true, wordWrap: true);
         }
 
-        public void Inspect(string rawInput, string preprocessed, string formalised, SemanticModel analysis, string runtimeError = null)
+        private SemanticModel AnalysePreview(string source, TMP_Text display)
         {
+            if (_preview == null)
+            {
+                var rect = DemoUiFactory.CreateRect("Analysis Preview", _summaryText.transform);
+                _preview = rect.AddComponent<TextMeshProUGUI>();
+                _preview.enabled = false;
+            }
+            _preview.font = display.font;
+            _preview.spriteAsset = display.spriteAsset;
+            _preview.richText = display.richText;
+            _preview.parseCtrlCharacters = display.parseCtrlCharacters;
+            _preview.enableWordWrapping = false;
+            _preview.overflowMode = TextOverflowModes.Overflow;
+            return TextInfoMarkupParser.Analyse(source, _preview.GetTextInfo(source)).Model;
+        }
+
+        public void Inspect(string rawInput, string preprocessed, TMP_Text display, string runtimeError = null)
+        {
+            var formalised = display.text;
+            SemanticModel analysis = null;
+            try
+            {
+                analysis = AnalysePreview(preprocessed, display);
+            }
+            catch (System.Exception ex)
+            {
+                runtimeError ??= "Analysis preview: " + ex.Message;
+            }
             int blocks = 0, markers = 0, contents = 0;
             if (analysis != null)
                 CountNodes(analysis.Tree.Root, out blocks, out markers, out contents);
@@ -52,7 +80,7 @@ namespace TextPipeline.Samples
             if (!string.IsNullOrEmpty(runtimeError))
                 _summaryText.text = "<color=#FDA4AF>RUNTIME ERROR</color>";
             else if (analysis == null)
-                _summaryText.text = "Awaiting layout";
+                _summaryText.text = "Preview unavailable";
             else if (diagCount > 0)
                 _summaryText.text = $"<color=#FCD34D>{diagCount} diagnostic(s)</color>  |  B:{blocks} M:{markers} C:{contents}";
             else
@@ -67,7 +95,7 @@ namespace TextPipeline.Samples
 
             if (diagCount > 0)
             {
-                _builder.Append("<color=#FCD34D><b>Parser Diagnostics:</b></color>\n");
+                _builder.Append("<color=#FCD34D><b>Preview Diagnostics:</b></color>\n");
                 for (var i = 0; i < diagCount; i++)
                 {
                     var d = analysis.Diagnostics[i];

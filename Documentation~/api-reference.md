@@ -110,11 +110,11 @@ var diagnostics = model.Diagnostics;
 | --- | --- |
 | `SyntaxParser.Parse(string characterStream)` | `SyntaxTree`，含 Input、Root、Nodes、Candidates、Diagnostics。用 `GetText(InputSpan)` 取原文 |
 | `SemanticAnalyzer.Analyse(SyntaxTree tree)` | `SemanticModel`，含 Tree、RemovedSpans、Diagnostics、CharacterCount。用 `GetSpan(node)` 查正式范围，`GetBinding(node)` 查有效绑定，无绑定时为 null |
-| `TextInfoMarkupParser.Analyse(string source, TMP_TextInfo authoringTextInfo)` | 首轮真实 TMP 排版生成 `MarkupParsePlan`，含 Root、Model、FormalisedText |
-| `plan.Bind(TMP_TextInfo formalTextInfo)` | 第二轮字符数量和五字段一致时返回 `BoundDocument`，否则抛出 `ArgumentException` |
+| `TextInfoMarkupParser.Analyse(string source, TMP_TextInfo authoringTextInfo)` | 从已有 TMP 排版生成 `MarkupParsePlan`，含 Root、Model、FormalisedText。UGUI 内部也可直接读取 TMP 解析后的数组及有效字符数 |
+| `plan.Bind(TMP_TextInfo formalTextInfo)` | 严格校验正式字符数量和五字段，一致时返回 `BoundDocument`，否则抛出 `ArgumentException`。UGUI 轻量路径另由宿主按[正式布局规则](refactor-plan/syntax-refactor-plan.md)验证截断、换行与坐标 |
 | `document.GetRange(node)`、`document.GetRange(start, end)` | 当前正式排版的 `TextInfoRange`，不回写节点 |
 
-两种宿主均公开 `SemanticModel LastAnalysis`。诊断包含 `Kind`、`StartIndex`、`EndIndex`、`Message`，均指向输入坐标。错误类型为 Lexical、Syntax、Contextual、Contract。
+宿主不保存最近一次分析结果。工具和测试可在独立的 TMP 组件上排版原文，再读取 `TextInfoMarkupParser.Analyse(source, label.textInfo).Model.Diagnostics`。诊断包含 `Kind`、`StartIndex`、`EndIndex`、`Message`，位置使用首轮字符流坐标。错误类型为 Lexical、Syntax、Contextual、Contract。
 
 ### 语法树节点与字符视图
 

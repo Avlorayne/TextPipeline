@@ -100,7 +100,7 @@
 <audit : mark("checkpoint") | scope = 1>
 ```
 
-> 说明：在运行时 `TextPipelinePostprocessor` 的双次排版流程中，`<color=#FF9F43>` 与 `<b>` 等 TMP 原生富文本在草稿 `TMP_TextInfo` 阶段已被 TMP 消费，不会作为自定义标记候选被解析器读取，而是完整保留在 `FormalisedText` 中。
+> 开启富文本时，TMP 在输入解析阶段已消费 `<color=#FF9F43>` 与 `<b>` 等原生标记。自定义解析器读取 TMP 产生的字符流，原文切片则在 `FormalisedText` 中保留这些标记。
 
 ## 5. EBNF
 

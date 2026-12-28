@@ -33,7 +33,6 @@ namespace TextPipeline
         }
 
         private readonly TextPipelinePostprocessor _postprocessor = new();
-        public SemanticModel LastAnalysis => _postprocessor.LastAnalysis;
         private readonly List<Coroutine> _sinkCoroutines = new();
         private ITextSource[] _textSources;
         private string _textCache;
@@ -43,6 +42,20 @@ namespace TextPipeline
         private bool _pendingPostProcessing;
 
         private bool CanProcessText => m_isAwake && IsActive() && font != null && canvas != null;
+
+        internal bool CanParseAuthoring => textPreprocessor == null && overflowMode != TextOverflowModes.Linked;
+
+        internal int ParseAuthoring(string source)
+        {
+            base.text = source;
+            ParseInputText();
+            // textInfo.characterCount belongs to the last generated mesh.
+            return m_totalCharacterCount;
+        }
+
+        // A callback may queue another update, disable the label or invalidate this mesh.
+        internal bool CanBindGeneratedLayout =>
+            !_hasPendingText && CanProcessText && !havePropertiesChanged && CanParseAuthoring;
 
         protected override void Awake()
         {
@@ -92,7 +105,6 @@ namespace TextPipeline
         /// <summary>就绪时立即处理；未激活或处理重入时保留最新请求。</summary>
         public string SetOriginalText(string input, bool withPreProcessing = true, bool withPostProcessing = true)
         {
-            _postprocessor.LastAnalysis = null;
             input ??= string.Empty;
             bool changed = !hasOriginalText || originalText != input;
             originalText = input;

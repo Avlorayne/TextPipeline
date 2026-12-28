@@ -11,17 +11,19 @@
 | [integration-guide.md](integration-guide.md) | `TextPipeline` 与 `TextPipelineUGUI` 选型、生命周期、预处理链、配置与自动烘焙、自定义 `.asmdef` 注册 | 业务客户端程序 |
 | [custom-extensions.md](custom-extensions.md) | `ITextSource` / `ITextSink` / `ITextSinkCoroutine` 开发规范、`TextSegment` 调度、`TextInfoRange` 零分配读写与网格快照 | 效果与框架开发者 |
 | [samples-effects-demo.md](samples-effects-demo.md) | `Effects Demo` 模块化 Showcase（7 个分页、9 个 Sink、Combo Dialogue 与交互式 Playground）详解 | 所有新用户 / 排查参考 |
-| [architecture.md](architecture.md) | 端到端流水线、双次排版与 `Bind` 校验、Superpower 混合解析、表达式树注册层、实例与属性隔离及已知边界 | 架构师 / 包维护者 |
+| [architecture.md](architecture.md) | 端到端流水线、双路径解析与正式布局绑定、Superpower 混合解析、表达式树注册层、实例与属性隔离及已知边界 | 架构师 / 包维护者 |
 | [api-reference.md](api-reference.md) | `TextPipeline`、`TextPipeline.Postprocess`、`TextPipeline.Editor` 公开 API 与行为要点速查 | 客户端与扩展开发者 |
 | [troubleshooting.md](troubleshooting.md) | 12 类高频故障（编译、烘焙、未配置 Sink、大小写诊断、旁路 API、网格错位等）排查表 | 所有角色 |
 | [testing.md](testing.md) | 10 个测试文件覆盖矩阵、夹具约定、Test Runner 与批处理执行方法 | 框架开发者 / QA |
-| [benchmarks.md](benchmarks.md) | 两轮 TMP 排版和完整更新耗时、语法与注册表基准、`GC.Alloc` 单位校验及历史数据 | 性能优化 / 维护者 |
+| [benchmarks.md](benchmarks.md) | 轻量首轮与完整排版对照、完整更新耗时、语法与注册表基准、`GC.Alloc` 单位校验及历史数据 | 性能优化 / 维护者 |
 | [language-design/](language-design/Lexical%20Structure.md) | 正式语言规范：词法语法、上下文约束、语义与容错错误处理 | 解析器维护者 / 高级用户 |
 
 ## 重构计划
 
 - [后处理重构计划](refactor-plan/postprocess-refactor-plan.md)记录现有模块、目标职责、行为约束和验收用例。
 - [语法分析层重构方案](refactor-plan/syntax-refactor-plan.md)说明只读树、标签归属、正式范围与排版校验。
+- [注册与语义绑定优化方案](refactor-plan/registry-refactor-plan.md)说明契约查找、方法参数预绑定、配置与运行状态隔离。
+- [实例构建与执行优化方案](refactor-plan/build-execute-refactor-plan.md)说明正文归属、扁平计划、实例回收、异步退出与有序渲染。
 
 ## 推荐阅读路线
 
@@ -40,7 +42,7 @@
 ### 路线 C：自定义效果开发与框架维护
 
 1. [自定义扩展开发指南](custom-extensions.md) — 正确实现同步/协程 Sink、调度模式与网格基准管理。
-2. [架构与运行时原理](architecture.md) — 理解双次排版、委托编译、`scope` 生命周期与设计权衡。
+2. [架构与运行时原理](architecture.md) — 理解 TMP 输入解析与正式排版、委托编译、`scope` 生命周期与设计权衡。
 3. 语言规范四篇：[词法与语法](language-design/Lexical%20Structure.md) → [上下文约束](language-design/Contextual%20Constraints.md) → [语义](language-design/Semantics.md) → [错误处理](language-design/Error%20Handling.md)。
 4. [测试指南](testing.md) → [性能与 GC 基准报告](benchmarks.md)。
 

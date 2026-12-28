@@ -158,7 +158,8 @@ public static class GameTextMarkupBootstrap
 ## 6. 性能与多效果协同建议
 
 - **独立网格优先**：多个持续修改顶点或颜色的动画 Sink 若作用于同一 TMP 对象，容易相互覆盖。除非业务层明确约定共同的顶点基准与 `Sink Sequence` 顺序，建议按独立表现拆分成不同的 TMP 对象。
-- **减少高频全量重建**：每次 `SetOriginalText` 都会执行**两次 `ForceMeshUpdate()`**、解析建树与重启协程。频繁变化的 HUD 数值（如倒计时、帧率）不建议每帧都带标签重新提交。
+- **减少高频全量重建**。开启后处理时，`TextPipelineUGUI` 默认先解析 TMP 输入，再对正式文本执行一次 `ForceMeshUpdate()`。外挂式 `TextPipeline`、使用 TMP `textPreprocessor` 或 Linked 模式的 UGUI 仍执行两次。两条路径都会解析建树并重启效果，避免每帧重新提交相同的 HUD 文本。
+- **检查渲染回调**。轻量路径不为带自定义标记的原文生成网格，`OnPreRenderText` 只收到正式布局。需要首轮回调的集成可使用外挂式宿主。截断时自动省略号不参与效果，位于截断点或更晚的单标记不会触发。
 - **布局变化后刷新**：字号、字体、RectTransform 宽度变化后，TMP 网格会重新排版，使用顶点快照的动画 Sink 需要宿主调用 `Refresh()` 重新采集基准。
 - **关注隐性分配**：`MarkupRegistry` 虽然使用编译委托，但 `Get` 返回 `object` 会装箱值类型，命名参数版 `Invoke` 每次会分配参数数组。详见 [性能与 GC 基准报告](benchmarks.md)。
 
