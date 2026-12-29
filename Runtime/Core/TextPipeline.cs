@@ -91,6 +91,8 @@ namespace TextPipeline
             bool withPreProcessing = true,
             bool withPostProcessing = true)
         {
+            if (this == null) throw new ObjectDisposedException(nameof(TextPipeline));
+
             long request = ++_request;
             if (_textSources == null || textMesh == null)
                 FindAllComponents();

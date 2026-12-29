@@ -7,6 +7,7 @@ namespace TextPipeline
     {
         TMP_Text textMesh { get; }
         string OriginalText { get; }
+        /// <exception cref="System.ObjectDisposedException">宿主已销毁，母本保持不变。</exception>
         string SetOriginalText(string text, bool withPreProcessing = true, bool withPostProcessing = true);
         void SetOriginalTextSimply(string text);
         void Refresh();

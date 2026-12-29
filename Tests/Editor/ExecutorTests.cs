@@ -127,12 +127,22 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void NormalSwitch_PresentsExitOverPersistenceBeforeReleasingAndWriting()
         {
-            var persistent = new Probe { OnExecute = (_, c) => _log.Add("p" + c.Iteration) };
-            var appear = new Probe();
+            var persistenceDeltas = new List<float>();
+            var exitDeltas = new List<float>();
+            var persistent = new Probe
+            {
+                OnExecute = (_, c) =>
+                {
+                    persistenceDeltas.Add(c.DeltaTime);
+                    _log.Add("p" + c.Iteration);
+                }
+            };
+            var appear = new Probe { OnExecute = (_, c) => Assert.That(c.DeltaTime, Is.Zero) };
             var exit = new Probe
             {
                 OnExecute = (unit, c) =>
                 {
+                    exitDeltas.Add(c.DeltaTime);
                     _log.Add("exit" + c.Iteration);
                     if (c.Iteration == 2) c.TryComplete(unit);
                 }
@@ -156,6 +166,8 @@ namespace TextPipeline.Editor.Tests
             Finished(second);
             CollectionAssert.AreEqual(new[] { "restore", "p2", "exit1", "submit",
                 "restore", "p3", "exit2", "submit", "write" }, _log);
+            CollectionAssert.AreEqual(new[] { 0f, 0.25f, 0.25f }, persistenceDeltas);
+            CollectionAssert.AreEqual(new[] { 0.25f, 0.25f }, exitDeltas);
             CollectionAssert.AreEqual(new[] { InterruptReason.Replace }, appear.Interrupts);
             Assert.That(exit.Interrupts, Is.Empty);
         }

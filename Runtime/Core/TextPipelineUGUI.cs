@@ -98,6 +98,8 @@ namespace TextPipeline
         /// <summary>就绪时立即处理；未激活或处理重入时保留最新请求。</summary>
         public string SetOriginalText(string input, bool withPreProcessing = true, bool withPostProcessing = true)
         {
+            if (this == null) throw new ObjectDisposedException(nameof(TextPipelineUGUI));
+
             input ??= string.Empty;
             bool changed = !hasOriginalText || originalText != input;
             originalText = input;

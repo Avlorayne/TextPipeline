@@ -20,6 +20,7 @@ namespace TextPipeline.Runtime.Tests
             public ExecutionMode? LastMode;
             public int Calls;
             public int Disposals;
+            public int Interrupts;
             public InterruptReason? LastInterrupt;
             public int CompleteOnIteration;
 
@@ -41,7 +42,10 @@ namespace TextPipeline.Runtime.Tests
             }
 
             public void Interrupt(IExecutionUnit unit, ExecutionContext context, InterruptReason reason)
-                => LastInterrupt = reason;
+            {
+                ++Interrupts;
+                LastInterrupt = reason;
+            }
 
             public void Dispose() => ++Disposals;
         }
@@ -125,7 +129,8 @@ namespace TextPipeline.Runtime.Tests
             yield return null;
 
             // Unity invokes OnDisable before OnDestroy on active hosts, so active sinks receive Disable before Dispose.
-            Assert.That(attachedSink.LastInterrupt, Is.EqualTo(InterruptReason.Disable).Or.EqualTo(InterruptReason.Destroy));
+            Assert.AreEqual(1, attachedSink.Interrupts);
+            Assert.AreEqual(InterruptReason.Disable, attachedSink.LastInterrupt);
             Assert.AreEqual(1, attachedSink.Disposals);
             Assert.AreEqual(0, inheritedSink.Disposals);
             Assert.IsNull(inheritedSink.LastInterrupt);
@@ -174,6 +179,69 @@ namespace TextPipeline.Runtime.Tests
         public IEnumerator InheritedHost_DestroyDuringPendingExit_CancelsDeferredWrite()
             => StopDuringExit(true, destroy: true);
 
+        [UnityTest]
+        public IEnumerator Attached_DisabledWrite_PreviewsOnceAndIsReleasedOnDestroy()
+        {
+            var host = CreateIndependentHost(false, "AttachedPreview");
+            yield return null;
+            var component = (MonoBehaviour)host;
+            component.enabled = false;
+            host.SetOriginalText("<auditlive>preview</auditlive>");
+            Assert.AreEqual("preview", host.textMesh.text);
+            Assert.AreEqual(1, LiveProbe.Instances.Count);
+            var preview = LiveProbe.Instances[0];
+            Assert.AreEqual(1, preview.Calls);
+            yield return null;
+            Assert.AreEqual(1, preview.Calls);
+            Assert.AreEqual(0, preview.Disposals);
+
+            UnityEngine.Object.Destroy(component.gameObject);
+            yield return null;
+            Assert.AreEqual(1, preview.Interrupts);
+            Assert.AreEqual(InterruptReason.Destroy, preview.LastInterrupt);
+            Assert.AreEqual(1, preview.Disposals);
+        }
+
+        [UnityTest]
+        public IEnumerator Inherited_DisabledWrite_ProcessesOnlyLatestOnEnable()
+        {
+            var host = CreateIndependentHost(true, "InheritedPending");
+            yield return null;
+            var component = (MonoBehaviour)host;
+            component.enabled = false;
+            host.SetOriginalText("<auditlive>first</auditlive>");
+            host.SetOriginalText("<auditlive>latest</auditlive>");
+            yield return null;
+            Assert.AreEqual(0, LiveProbe.Instances.Count);
+            Assert.AreEqual("<auditlive>latest</auditlive>", host.OriginalText);
+
+            component.enabled = true;
+            yield return null;
+            Assert.AreEqual("latest", host.textMesh.text);
+            Assert.AreEqual(1, LiveProbe.Instances.Count);
+            Assert.GreaterOrEqual(LiveProbe.Instances[0].Calls, 1);
+        }
+
+        [UnityTest]
+        public IEnumerator Attached_DestroyedHost_RejectsWriteBeforeMutation() => WriteAfterDestroy(false);
+
+        [UnityTest]
+        public IEnumerator Inherited_DestroyedHost_RejectsWriteBeforeMutation() => WriteAfterDestroy(true);
+
+        private IEnumerator WriteAfterDestroy(bool inherited)
+        {
+            var host = CreateIndependentHost(inherited, "DestroyedHost");
+            yield return null;
+            host.SetOriginalText("before");
+            UnityEngine.Object.Destroy(((MonoBehaviour)host).gameObject);
+            yield return null;
+            Assert.IsTrue((MonoBehaviour)host == null);
+
+            Assert.Throws<ObjectDisposedException>(() => host.SetOriginalText("<auditlive>after</auditlive>"));
+            Assert.AreEqual("before", host.OriginalText);
+            Assert.AreEqual(0, LiveProbe.Instances.Count);
+        }
+
         private IEnumerator StopDuringExit(bool inherited, bool destroy)
         {
             var host = CreateHost(inherited);
@@ -198,10 +266,8 @@ namespace TextPipeline.Runtime.Tests
             yield return null;
             yield return null;
 
-            if (destroy)
-                Assert.That(exit.LastInterrupt, Is.EqualTo(InterruptReason.Disable).Or.EqualTo(InterruptReason.Destroy));
-            else
-                Assert.AreEqual(InterruptReason.Disable, exit.LastInterrupt);
+            Assert.AreEqual(1, exit.Interrupts);
+            Assert.AreEqual(InterruptReason.Disable, exit.LastInterrupt);
             Assert.AreEqual(1, exit.Disposals);
             // The deferred write must never have created a second sink.
             Assert.AreEqual(1, LiveProbe.Instances.Count);

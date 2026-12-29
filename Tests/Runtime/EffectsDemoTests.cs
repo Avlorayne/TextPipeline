@@ -116,7 +116,8 @@ namespace TextPipeline.Runtime.Tests
             yield return null;
             host.SetOriginalText(combo);
             var tmp = host.textMesh;
-            StringAssert.StartsWith("Quest Ready: cross the singing tide", tmp.text);
+            StringAssert.StartsWith("<b>Quest Ready:</b> cross the singing tide", tmp.text);
+            StringAssert.StartsWith("Quest Ready: cross the singing tide", tmp.GetParsedText());
 
             var first = ColorOf(tmp, 0);
             Assert.AreEqual(255, first.a);
