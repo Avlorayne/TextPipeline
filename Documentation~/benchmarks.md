@@ -2,7 +2,7 @@
 
 第 1 至 5 节记录注册表基准。第 6 节记录解析器重构前后的独立 Mono 对照。第 7 节介绍可以在 Unity EditMode 复跑的解析层分阶段测试。
 
-测试源码：[MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs)（`[Category("Performance")]`）。该测试对比了直接调用、`PropertyInfo` / `MethodInfo` 反射与 `MarkupRegistry` 缓存委托热路径，并单独量化装箱、参数数组复用、命名参数解析与注册表重建的耗时和托管内存分配。
+测试源码见 [MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs)（`[Category("Performance")]`）。当前测试对比直接调用、反射和声明中的编译委托，分别测量装箱、参数数组复用和注册表重建的耗时与托管内存分配。下文涉及旧版命名调用的结果仅供历史对照。
 
 ## 1. 如何复测
 
@@ -62,7 +62,7 @@ if (recorder.Count > 0)
 
 ## 4. 历史实测基线
 
-> **测试环境**：Unity `2022.3.62f3c1`、Windows、EditMode Mono。以下数值为 `5` 组采样的中位数，仅作该环境下的路径相对比较。
+> **历史基准**　下表测量重构前的 Registry API。新版改为直接调用声明中的委托，不能沿用旧接口的数据估算收益。测试环境为 Unity `2022.3.62f3c1`、Windows、EditMode Mono，数值为 `5` 组采样的中位数。
 
 | 操作 | ns/op | 分配次数/op |
 | --- | ---: | ---: |

@@ -19,8 +19,9 @@
 | [SyntaxPerformanceTests.cs](../Tests/Editor/SyntaxPerformanceTests.cs) | 分阶段测量解析、语义、完整分析、绑定和实例构建，验证正式文本、诊断数与实例数。见[性能基准](benchmarks.md) |
 | [SemanticAnalyzerTests.cs](../Tests/Editor/SemanticAnalyzerTests.cs) | 标签归属、类型转换、单值绑定、必填、同名嵌套、正式范围 |
 | [TextInfoMarkupParserTests.cs](../Tests/Editor/TextInfoMarkupParserTests.cs) | TMP 原文映射、指纹、独立绑定和范围写回 |
-| [MarkupRegistryTests.cs](../Tests/Editor/MarkupRegistryTests.cs) | 模板类元数据注册、`Get`/`Set`/`Invoke` 缓存委托、重复注册替换整表 |
-| [MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs) | `[Category("Performance")]`：装箱对比、属性 Get/Set、位置与命名 Invoke、注册表重建耗时与 `GC.Alloc`（详见 [benchmarks.md](benchmarks.md)） |
+| [MarkupRegistryTests.cs](../Tests/Editor/MarkupRegistryTests.cs) | 声明查询、属性与方法委托、重复注册替换批次 |
+| [MarkupRegistryAndCoreMetadataTests.cs](../Tests/Editor/MarkupRegistryAndCoreMetadataTests.cs) | 别名共享、注册冲突、隐藏形参、清空注册表后旧文档的构建与执行 |
+| [MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs) | `[Category("Performance")]` 测量装箱、属性委托、位置数组复用与注册表重建的耗时和分配 |
 | ExecutionPlanBuilderTests | DFS 路由、BFS 顺序、方法位置、配置及实例隔离 |
 | TextSegmentSchedulingTests、ExecutionStageTests、ExecutorTests | 业务推进、完成、重入与中断 |
 | TextPipelineUsageTests、TextRenderStateTests | 宿主、基线固化、TMP 网格提交 |

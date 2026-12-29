@@ -1,6 +1,6 @@
 # 公开 API 速查
 
-本文档列出 `com.dotline.textpipeline` **1.2.0** 的全部公开类型与核心成员。行为细节见 [集成指南](integration-guide.md)、[扩展开发指南](custom-extensions.md) 与 [架构与运行时原理](architecture.md)。
+本文档列出 `com.dotline.textpipeline` **2.0.0** 的全部公开类型与核心成员。行为细节见 [集成指南](integration-guide.md)、[扩展开发指南](custom-extensions.md) 与 [架构与运行时原理](architecture.md)。
 
 ---
 
@@ -126,25 +126,22 @@ var diagnostics = model.Diagnostics;
 | `RootNode : BlockNode` | 整个输入的根节点 |
 | `SingleMarkerNode` | Markup、ScopeText、ModeText、MethodName、Parameters |
 | `ContentNode` | 使用继承的 InputSpan 定位正文 |
-| `MarkupBinding` | SinkType、ScopeNum、Mode、Values（已转换的属性或参数） |
+| `MarkupBinding` | Declaration、SinkType、ScopeNum、Mode、Method。Values 仅包含显式属性覆盖项，方法的位置实参由绑定内部保存 |
 | `TextInfoRange`（`readonly struct`） | `CharacterCount`、`ref TMP_CharacterInfo CharacterAt(int localIndex)`、零分配 `Enumerator GetEnumerator()`（支持 `foreach (ref var c in range)`） |
 
 ### 注册与执行
 
 #### `MarkupRegistry`（静态类）
-- 注册：`void RegisterMarkups(IEnumerable<Assembly> assemblies)`（**会先清空所有表再重建**）
-- 元数据查询：
-  - `Type LookupForType(string typeName)`
-  - `bool HasMethod(string markup, string method)`
-  - `bool TryGetProperty(string markup, string property, out MarkupDataType dataType)`
-  - `bool TryGetParameter(string markup, string method, string name, out MarkupDataType dataType)`
-  - `string GetSingleParameterName(string markup, string method)`
-  - `(string name, bool allowDefault)[] LookupForDeclaredProperties(string markup)`
-  - `(string name, bool allowDefault)[] LookupForDeclaredParams(string markup, string method)`
-  - `string[] LookupForProperties(Type type)`
-- 委托读写与调用：
-- `Get(ITextSink, string)` 和 `Set(ITextSink, string, object)` 访问实例属性。构建器从实例读取默认值，实际执行时读取段的 Config。
-- `Invoke` 接受位置参数或具名参数。管线内由构建器预绑定方法，执行时使用 `MethodSegment.TryInvoke()`。
+
+- `RegisterMarkups(IEnumerable<Assembly> assemblies)` 全量重建。重名抛出 `InvalidOperationException`，原批次保持有效。
+- `Find(string name)` 和 `Find(Type type)` 返回当前批次的 `MarkupDeclaration`，未找到时返回 `null`。同一类型的别名共享声明。
+
+#### `MarkupDeclaration`
+
+- `SinkType`、`Names`、`Properties` 和 `Methods` 只读。用 `FindProperty(name)`、`FindMethod(name)` 和 `Method.FindParameter(name)` 查询成员，未找到时返回空的可空结构体。
+- `Property.Getter(sink)` 和 `Property.Setter(sink, value)` 通过 `object` 访问属性。写入时传入与声明匹配的 CLR 类型。
+- `Method.Invoke(sink, arguments)` 使用完整的 CLR 位置数组，包括未标注的形参。文本仍可使用具名参数，由语义分析校验、转换并补齐缺省值。执行时由 Sink 调用 `MethodSegment.TryInvoke()`。
+- 旧版 Registry 分散查询接口及 `Get`、`Set`、`Invoke` 已移除。原有绑定继续引用分析时的声明。
 
 #### 执行单元
 

@@ -66,7 +66,7 @@ flowchart LR
 
 ## 6. 注册层：反射发现、表达式树编译、委托调用
 
-`MarkupRegistry` 的真实性能模型是：**注册期一次性反射 + 表达式树编译，运行期字典查表 + 已编译委托调用**——不能将其表述为“全系统无反射”或“全路径零 GC”。
+`MarkupRegistry` 在注册时反射扫描并编译委托。语义分析按标签名查找声明，再线性查找成员。Build 和执行阶段使用绑定持有的声明，无需查询当前注册表。属性读写和方法参数仍可能涉及装箱。
 
 默认在以下时机自动扫描 `Assembly-CSharp` 与 `TextPipeline` 运行时程序集：
 - 运行时：`[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]`
@@ -79,7 +79,7 @@ flowchart LR
 | 标签映射 | `string`（标签名） | `Type`（Sink 类型） |
 | 属性名列表 | `Type` | `string[]` |
 | 属性契约 | `(Type, string)` | `MarkupPropertyAttribute` |
-注册表生成属性访问和方法调用委托。构建时根据实例读取属性默认值，再绑定每段的固定配置。方法参数只在构建时完成映射。MethodSegment 保存一次性调用，执行时不再查找注册表。
+语义分析按 CLR 形参位置排列实参，补齐缺省值。构建时从实例读取属性初值，合并继承配置与显式覆盖。方法段将已绑定的调用关联到实例，`MethodSegment` 保证每条指令最多触发一次。
 
 
 ## 7. 执行与渲染

@@ -17,11 +17,11 @@
 | 给 `TextPipelineUGUI` 调用 `SetText(...)` 或 `SetCharArray(...)` 不触发效果 | 这两个 TMP 方法不经过重写的 `virtual string text` setter | 改用 `label.text = ...` 或 `SetOriginalText(...)`。 |
 | 逐段动画同时启动 | 所有未完成段都会收到同步调用 | 用 SourceOrder 和 context.IsPending 检查更早的同实例单元。 |
 | 排版变化后效果停止 | 旧映射和快照失效 | 布局稳定后调用 Refresh。 |
-| 中文显示为方块，或 `&<` / `&>` / `&&` 屏幕仍显示了 `&` | 1. TMP 使用了不包含中文字形的默认英文字体<br/>2. **1.2.0** 解析器仅跳过转义诊断，未执行反转义 | 1. 更换含所需字形的 TMP SDF 字体资产。<br/>2. 如需显示字面 `<`/`>`/`&`，通过预处理 Source 或 TMP 富文本方案处理，详见 [词法与语法](language-design/Lexical%20Structure.md)。 |
+| 中文显示为方块，或 `&<` / `&>` / `&&` 屏幕仍显示了 `&` | 1. TMP 使用了不包含中文字形的默认英文字体<br/>2. **2.0.0** 解析器仅跳过转义诊断，未执行反转义 | 1. 更换含所需字形的 TMP SDF 字体资产。<br/>2. 如需显示字面 `<`/`>`/`&`，通过预处理 Source 或 TMP 富文本方案处理，详见 [词法与语法](language-design/Lexical%20Structure.md)。 |
 | 编辑态没有动画 | 仅显示首帧 | 在 Play 模式检查跨帧效果。 |
 | 升级包后示例行为与新文档不一致 | `Assets/Samples/Text Pipeline/<旧版本>/` 保存的是导入时的副本，不会随包升级自动覆盖 | 在 Package Manager 重新导入最新 **Effects Demo**，并确认未产生重复的 `Text TextPipeline Settings.asset`。 |
 | `TextPipeline.OnOriginalTextChange` 收不到通知 | `TextPipeline` 当前仅在未调用的 `OriginalText` `private set` 中触发该委托 | 若需监听母本变更，优先使用 `TextPipelineUGUI`，或在业务层封装提交方法。 |
-| 注册自定义 `.asmdef` 后原有 `Assembly-CSharp` 的 Sink 消失了 | `MarkupRegistry.RegisterMarkups` 会**先清空整张注册表**再按参数重建 | 调用时必须一次性传入包含**所有**业务 Sink 的程序集列表（含 `Assembly-CSharp`、`TextPipeline` 与自定义 `.asmdef`）。 |
+| 注册自定义 `.asmdef` 后原有 `Assembly-CSharp` 的 Sink 消失了 | `MarkupRegistry.RegisterMarkups` 成功后会整体替换注册表 | 调用时一次性传入包含所有业务 Sink 的程序集列表（含 `Assembly-CSharp`、`TextPipeline` 与自定义 `.asmdef`）。 |
 | mode 不生效 | 阶段值大小写错误或重复 | 使用 Appearance、Persistence 或 Disappearance，每个标签只写一次。 |
 | 多效果相互覆盖 | 同一通道中后写入的值生效 | 检查嵌套深度、阶段及 Freeze 的范围。 |
 

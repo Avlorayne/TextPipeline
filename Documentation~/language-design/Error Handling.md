@@ -22,7 +22,7 @@
 | `Contextual` | 已注册标签上的未知方法、重复属性/参数、未知属性/参数、单值形式无法唯一绑定、孤立结束标签 | 按 E4 或 E5 |
 | `Contract` | 属性/参数类型不匹配（含 `Int` 传入小数）、违反 `allowDefault = false`（省略或默认值）、`scope` 超出非负 `Int32` | 按 E4 |
 
-> **当前实现分类说明（v1.2.0）**：`SyntaxParser.GuessCandidateErrorKind` 在文法组合子失败时，仅检查标签起始（或 `</` 后）首个字符是否为 ASCII 大写 `A–Z` 来决定 `Lexical` 还是 `Syntax`；因此首字母小写但中间含大写（如 `<fooBar>`）或未闭合引号当前会记录为 `Syntax` 而非 `Lexical`。诊断仅供作者排查，不改变容错行为。
+> **当前实现分类说明（v2.0.0）**：`SyntaxParser.GuessCandidateErrorKind` 在文法组合子失败时，仅检查标签起始（或 `</` 后）首个字符是否为 ASCII 大写 `A–Z` 来决定 `Lexical` 还是 `Syntax`；因此首字母小写但中间含大写（如 `<fooBar>`）或未闭合引号当前会记录为 `Syntax` 而非 `Lexical`。诊断仅供作者排查，不改变容错行为。
 
 ## E3. 诊断结构（`MarkupParseDiagnostic`）
 

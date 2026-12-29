@@ -1,6 +1,6 @@
 # Text Pipeline 文档总索引
 
-欢迎查阅 **Text Pipeline**（`com.dotline.textpipeline` **1.2.0**）技术文档。本文档体系按读者角色与工程任务划分，所有行为描述均以当前源码与测试为准。
+欢迎查阅 **Text Pipeline**（`com.dotline.textpipeline` **2.0.0**）技术文档。本文档体系按读者角色与工程任务划分，所有行为描述均以当前源码与测试为准。
 
 ## 全站文档目录
 

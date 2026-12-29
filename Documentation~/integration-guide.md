@@ -15,9 +15,10 @@
 | **同一对象混用** | — | **禁止**再额外挂载 `TextPipeline` 组件 |
 | `SetOriginalText` 返回值 | 返回 `_textCache`（**预处理后、去标签前**的作者文本） | 挂起未执行时返回 `input`，执行完成后返回 `_textCache`（同样**含自定义标签**） |
 | `OnOriginalTextChange` 触发 | **仅定义在 `private set` 属性中，当前 `SetOriginalText` / `Refresh` 并不会触发** | 当母本内容发生变化时由 `SetOriginalText` 自动触发（`Refresh` 不变时不触发） |
-| 未激活 / 重入处理 | 调用 `SetOriginalText` 会立即执行（未检查 `IsActive`） | 未就绪（未 Awake / 未激活 / `font == null` / `canvas == null`）或重入时保留最新请求，待 `OnEnable` 或 `LateUpdate` 执行 |
+| 未激活 / 重入处理 | 禁用组件后调用 `SetOriginalText` 仍会执行单帧预览，计划可保留至替换、停止或销毁 | 未就绪（未 Awake / 未激活 / `font == null` / `canvas == null`）或重入时保留最新请求，待 `OnEnable` 或 `LateUpdate` 执行 |
 | 停止与跳过 | StopEffects 停止，SkipEffects 请求终态 | 同左 |
 | 禁用与销毁 | 结束调度并释放当前实例 | 同左 |
+| 销毁后写入 | 经保留的引用调用 `SetOriginalText` 会抛出 `ObjectDisposedException`，母本保持不变 | 同左 |
 | 编辑态预览 | 仅显示首帧 | 同左 |
 | `Source.PreProcess` 返回 `null` | **未判空**，会把 `_textCache` 设为 `null` | 自动 `?? string.Empty` |
 
@@ -150,7 +151,7 @@ public static class GameTextMarkupBootstrap
 }
 ```
 
-> **极其重要**：`MarkupRegistry.RegisterMarkups` **第一件事就是清空所有 13 张注册表**，然后仅按传入的程序集集合重建。**切勿只传入单个新增程序集**，否则会抹掉 `Assembly-CSharp` 或其他模块中已有的 Sink（例如已导入的示例 Sink）。此外，若开启了禁用 Domain Reload，请确保注册逻辑在每次进入 Play 时仍能按预期执行。
+> **每次注册都要传入完整的程序集集合。** `MarkupRegistry.RegisterMarkups` 在新批次构建成功后整体替换两个索引。只传新增程序集会使后续分析找不到其他模块的 Sink。重名冲突会抛出异常并保留原批次。已绑定的文档仍使用原声明。禁用 Domain Reload 时，请确保每次进入 Play 都执行注册逻辑。
 
 自定义程序集中的 Source 仍需配置预处理顺序。
 
@@ -160,7 +161,7 @@ public static class GameTextMarkupBootstrap
 - **减少高频全量重建**。开启后处理时，`TextPipelineUGUI` 默认先解析 TMP 输入，再对正式文本执行一次 `ForceMeshUpdate()`。外挂式 `TextPipeline`、使用 TMP `textPreprocessor` 或 Linked 模式的 UGUI 仍执行两次。两条路径都会解析建树并重启效果，避免每帧重新提交相同的 HUD 文本。
 - **检查渲染回调**。轻量路径不为带自定义标记的原文生成网格，`OnPreRenderText` 只收到正式布局。需要首轮回调的集成可使用外挂式宿主。截断时自动省略号不参与效果，位于截断点或更晚的单标记不会触发。
 - TMP 重建布局后调用 Refresh 重新绑定。Redraw 只重复提交有效布局。
-- **关注隐性分配**：`MarkupRegistry` 虽然使用编译委托，但 `Get` 返回 `object` 会装箱值类型，命名参数版 `Invoke` 每次会分配参数数组。详见 [性能与 GC 基准报告](benchmarks.md)。
+- 属性 Getter 返回 `object` 时会装箱值类型。语义分析为有参方法准备位置数组，Build 和执行阶段直接复用。
 
 ## 7. 集成上线检查清单
 

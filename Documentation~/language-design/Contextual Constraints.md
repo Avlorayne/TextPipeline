@@ -57,7 +57,7 @@ type(B.start) = type(B.end)
 
 1. 已注册标签的单标记中，`func` 必须已由对应 `type` 的 `[MarkupMethod]` 声明（否则记录 `Contextual` 诊断）。
 2. 具名形式中，每个参数名必须存在于该函数 `[MarkupParam]` 契约中且不得重复。
-3. **单值形式** `<type:func(value)>` 仅在方法**总参数数量恰好为 `1` 且该唯一参数标注了 `[MarkupParam]`** 时合法（见 `MarkupRegistry.GetSingleParameterName`）。参数为零、多于一个、或该唯一参数未标注 `[MarkupParam]` 时，均记录 `Contextual` 诊断。
+3. **单值形式** `<type:func(value)>` 仅在方法**总参数数量恰好为 `1` 且该唯一参数标注了 `[MarkupParam]`** 时合法（见 `MarkupDeclaration.Method.SingleParameterName`）。其他情况均记录 `Contextual` 诊断。
 4. 类型匹配与 `allowDefault = false` 约束（禁止省略、禁止显式默认值）同时适用于具名形式与单值形式，判定标准与 C3 相同。
 
 ```xml

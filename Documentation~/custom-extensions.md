@@ -11,7 +11,7 @@
 - 支持 `AllowMultiple = true`：同一个 Sink 类可以绑定多个标签别名。
 - 不同 Sink 类之间不允许重名；名称必须满足标识符规则（ASCII 小写字母开头，后续为小写字母、数字、`_` 或 `-`）。
 实现类需要可实例化，具体类型参与实例键。
-- 违规时 `MarkupRegistry` 会记录 `Debug.LogError` 并忽略该注册项。
+- 重名冲突会抛出 `InvalidOperationException` 并保留上一批声明。非法名称或签名会记录 `Debug.LogError` 并跳过对应项。
 
 ### 2.2 `[MarkupProperty("name", MarkupDataType.X, allowDefault: true)]`
 
@@ -38,7 +38,7 @@
 - 禁止泛型方法，禁止 `out` 或 `ref` 参数。
 - `[MarkupParam]` 参数名在方法内唯一、符合标识符规则，且 `MarkupDataType` 与 C# 参数类型严格一致。
 - **未标注 `[MarkupParam]` 的 C# 参数**：允许存在（会接收其 C# 默认参数值或 `default(T)`），但不可在标记文本中传参。
-- **单值形式 `<tag : method(val)>` 生效条件**：方法总参数数**必须恰好为 1** 且该唯一参数标注了 `[MarkupParam]`（`MarkupRegistry.GetSingleParameterName` 规则）。
+- **单值形式 `<tag : method(val)>`** 要求方法恰好有一个形参且标注了 `[MarkupParam]`，对应 `MarkupDeclaration.Method.SingleParameterName`。
 - 具名调用未传入的标注参数取 C# 默认值（无默认值时取类型默认值）。
 
 ## 正文、方法与跨帧状态
@@ -47,6 +47,7 @@
 
 - 对一次性效果，显式调用 `context.Freeze(segment, TextChannels.Colors32)` 等保存选定通道，再调用 `context.TryComplete(segment)`。不固化的修改只保留到下一轮恢复。
 - 对持续动画，每轮根据 `context.ElapsedTime` 计算当前帧。不要在每次进入同一实例时重复累加 DeltaTime。每段需要独立进度时可用 TextSegment 作字典键。
+- 新文本计划首次渲染时，Persistence 和 Appearance 的 `DeltaTime` 都是 0。正常换文时，旧计划的 Disappearance 从下一帧开始执行，首轮和同帧的 Persistence 使用相同的帧增量。阶段的 `Iteration == 1` 不保证 `DeltaTime == 0`。
 - 对串行效果，检查 `context.Segments` 中是否有同 Sink、SourceOrder 更小且 IsPending 的单元。并行效果可分别计时。执行器的 BFS 顺序不代表业务进度。
 - 对方法标记，在进度到达时调用 `segment.TryInvoke()`。该调用至多生效一次。等待条件满足后再登记方法段完成。标记方法返回 void。
 

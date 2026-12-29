@@ -28,7 +28,7 @@ Effects Demo 展示同一套同步 Sink 如何在两种宿主中逐帧运行。
 导入时设置脚本只补齐两个 Source。Sink 通过标记自动注册。
 
 > **升级与多配置提示**：
-> - 本仓库的 `Assets/Samples/Text Pipeline/1.1.0/Effects Demo/` 已同步更新为最新示例内容（保留 `1.1.0` 目录路径以避免产生重复的 `Text TextPipeline Settings.asset`）。从 `1.2.0` 包重新导入到新工程时，目录会位于 `Assets/Samples/Text Pipeline/1.2.0/Effects Demo/`。
+> - 本仓库的 `Assets/Samples/Text Pipeline/1.1.0/Effects Demo/` 已同步更新为最新示例内容（保留 `1.1.0` 目录路径以避免产生重复的 `Text TextPipeline Settings.asset`）。从 `2.0.0` 包重新导入到新工程时，目录会位于 `Assets/Samples/Text Pipeline/2.0.0/Effects Demo/`。
 > - 全项目请始终只保留**一份** `*/Resources/Text TextPipeline Settings.asset`。
 
 ## 2. 界面操作与顶部按钮

@@ -1,6 +1,8 @@
 # Text Pipeline
 
-**Text Pipeline**（`com.dotline.textpipeline` **1.2.0**）是面向 Unity **2022.3+** 与 **TextMeshPro 3.0.7+** 的标记语言文本后处理包。
+**Text Pipeline**（`com.dotline.textpipeline` **2.0.0**）是面向 Unity **2022.3+** 与 **TextMeshPro 3.0.7+** 的标记语言文本后处理包。
+
+> **从 1.x 升级**　原有标记语法保持不变。直接使用 Registry 的代码需改用 `MarkupRegistry.Find(name)` 或 `Find(type)` 获取只读声明，再通过声明访问属性和方法。注册重名会抛出异常，旧批次仍可用。方法参数在语义分析时完成绑定，`MarkupBinding.Values` 只包含显式属性。详见 [API 参考](Documentation~/api-reference.md)。
 
 TextPipeline 保留 TMP 富文本和预处理链。用 [ITextSink](Documentation~/custom-extensions.md) 同步处理已绑定的正文与方法段，每个宿主独立推进动画、切换文本并统一提交网格。
 
