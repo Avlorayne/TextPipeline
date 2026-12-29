@@ -1,113 +1,80 @@
-using System.Collections;
-using System.Text;
 using TextPipeline.Postprocess;
-using TMPro;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>
-    /// 诊断演示 Sink：覆盖 String / Float / Int / Boolean 四种属性类型、嵌套覆盖恢复、
-    /// <c>scope</c> 隔离以及带参/无参单标记方法调用。
-    /// </summary>
     [Markup("audit")]
-    public sealed class AuditSink : ITextSinkCoroutine
+    public sealed class AuditSink : TextSink
     {
-        private static int _nextInstanceId;
-
-        private readonly int _instanceId = ++_nextInstanceId;
-        private readonly StringBuilder _contentBuilder = new(64);
-        private int _runCount;
-
-        public AuditSink()
-        {
-            DemoTrace.Record($"audit #{_instanceId} created");
-        }
-
         [MarkupProperty("label", MarkupDataType.String)]
         public string Label { get; set; } = "default";
-
         [MarkupProperty("strength", MarkupDataType.Float)]
-        public float Strength { get; set; } = 0.5f;
-
+        public float Strength { get; set; } = .5f;
         [MarkupProperty("count", MarkupDataType.Int)]
         public int Count { get; set; } = 1;
-
         [MarkupProperty("enabled", MarkupDataType.Boolean)]
         public bool Enabled { get; set; } = true;
 
-        public ITextPipeline TextPipeline { get; set; }
+        private static int _nextId;
+        private readonly int _id = ++_nextId;
+        private TextSegment _active;
+        private float _start;
 
         [MarkupMethod("mark")]
         public void Mark([MarkupParam("message", MarkupDataType.String)] string message = "default")
+            => DemoTrace.Record($"audit #{_id} mark: {message}");
+
+        public override void Execute(MethodSegment segment, ExecutionContext context)
         {
-            DemoTrace.Record($"audit #{_instanceId} mark: {message} (label={Label})");
+            if (DemoSegments.Ready(segment, context)) base.Execute(segment, context);
         }
 
-        public IEnumerator PostProcess(TextSegment[] segments)
+        public override void Execute(TextSegment segment, ExecutionContext context)
         {
-            if (segments == null || segments.Length == 0) yield break;
+            if (!DemoSegments.Ready(segment, context)) return;
+            var config = segment.Config;
+            string label = (string)config["label"];
+            if (!(bool)config["enabled"])
+            {
+                DemoTrace.Record($"audit #{_id} {label} skipped");
+                context.TryComplete(segment);
+                return;
+            }
+            int cycles = Mathf.Max(1, (int)config["count"]);
+            float strength = (float)config["strength"];
+            if (_active != segment)
+            {
+                _active = segment;
+                _start = context.ElapsedTime;
+                var content = new System.Text.StringBuilder();
+                foreach (ref var glyph in segment) content.Append(glyph.character);
+                DemoTrace.Record($"audit #{_id} {label} begin strength={strength:0.##} count={cycles}: {content}");
+            }
 
-            var run = ++_runCount;
-            DemoTrace.Record($"audit #{_instanceId} run {run} begin");
-            var completed = false;
-            try
-            {
-                foreach (var segment in segments)
-                    yield return segment.DoEffect(this, Pulse);
-                completed = true;
-            }
-            finally
-            {
-                DemoTrace.Record($"audit #{_instanceId} run {run} {(completed ? "end" : "cancelled")}");
-            }
+            float elapsed = context.ElapsedTime - _start;
+            bool done = elapsed >= .55f * cycles;
+            float pulse = done ? 1f : .6f - .4f * Mathf.Cos(2f * Mathf.PI * elapsed / .55f);
+            Paint(segment, pulse * strength);
+            if (!done) return;
+            context.Freeze(segment, TextChannels.Colors32);
+            context.TryComplete(segment);
+            DemoTrace.Record($"audit #{_id} {label} end");
+            _active = null;
         }
 
-        private IEnumerator Pulse(TextInfoRange range)
+        private static void Paint(TextSegment segment, float strength) =>
+            DemoSegments.Tint(segment, Color.Lerp(new Color(.55f, .78f, 1f),
+                new Color(1f, .65f, .2f), strength), strength);
+
+        public override void Interrupt(IExecutionUnit unit, ExecutionContext context, InterruptReason reason)
         {
-            _contentBuilder.Clear();
-            for (var i = 0; i < range.CharacterCount; i++)
-                _contentBuilder.Append(range.CharacterAt(i).character);
-
-            DemoTrace.Record(
-                $"audit #{_instanceId} {Label} begin strength={Strength:0.##} count={Count} enabled={Enabled}: {_contentBuilder}");
-
-            if (!Enabled)
+            if (reason == InterruptReason.Skip && unit is TextSegment text && (bool)text.Config["enabled"])
             {
-                DemoTrace.Record($"audit #{_instanceId} {Label} skipped");
-                yield break;
+                Paint(text, (float)text.Config["strength"]);
+                context.Freeze(text, TextChannels.Colors32);
             }
-
-            var cool = new Color(0.55f, 0.78f, 1f);
-            var warm = new Color(1f, 0.65f, 0.2f);
-            var cycles = Mathf.Max(1, Count);
-            var duration = 0.55f * cycles;
-            var elapsed = 0f;
-
-            while (elapsed < duration)
-            {
-                var phase = elapsed / duration * cycles * Mathf.PI * 2f;
-                var pulse = 0.2f + 0.8f * (0.5f - 0.5f * Mathf.Cos(phase));
-                Paint(range, Color.Lerp(cool, warm, Mathf.Clamp01(Strength) * pulse));
-                elapsed += Time.deltaTime;
-                yield return null;
-            }
-
-            Paint(range, Color.Lerp(cool, warm, Mathf.Clamp01(Strength)));
-            DemoTrace.Record($"audit #{_instanceId} {Label} end");
-        }
-
-        private void Paint(TextInfoRange range, Color tint)
-        {
-            var text = TextPipeline?.textMesh;
-            if (!MeshSnapshotHelper.HasValidCharacters(text)) return;
-
-            var color = (Color32)tint;
-            var textInfo = text.textInfo;
-            foreach (ref var character in range)
-                MeshSnapshotHelper.SetCharacterColor(textInfo, character, color, preserveAlpha: true);
-
-            text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
+            if (unit == _active && reason != InterruptReason.Skip)
+                DemoTrace.Record($"audit #{_id} cancelled");
         }
     }
 }

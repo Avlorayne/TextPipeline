@@ -3,7 +3,7 @@
 namespace TextPipeline
 {
     /// <summary>
-    /// 标记 ITextSinkBase 实现类型上的属性/字段，使其成为 <c>&lt;tag : propertyName = value&gt;</c>
+    /// 标记 ITextSink 实现类型上的属性/字段，使其成为 <c>&lt;tag : propertyName = value&gt;</c>
     /// 中名为 <paramref>
     ///     <name>propertyName</name>
     /// </paramref>

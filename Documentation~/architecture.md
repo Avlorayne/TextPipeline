@@ -17,7 +17,7 @@
 | `TextPipeline` | 全平台 | 宿主接口与双组件（`ITextPipeline`、`TextPipeline`、`TextPipelineUGUI`、`TextPipelinePostprocessor`）、配置（`TextPipelineSettings`）、特性契约（`Attributes/`）、解析树与正式布局绑定（`AnalyseTree/`）、注册与注入（`Registry/`）、实例化与调度（`Build&Execute/`） |
 | `TextPipeline.Editor` | 仅 Editor | 编辑态工具：`TextPipelineProjectSettings`、`TextPipelineSettingsBaker`、`TextPipelineSettingsProvider`、`TextPipelineSettingsEditor`、`TextPipelineRuntimeSettingsEditor`、`TextPipelineUGUIEditor`、`ReadOnlyDrawer` |
 | `TextPipeline.Editor.Tests` | 仅 Editor（`UNITY_INCLUDE_TESTS`） | 解析器、注册表、性能/GC、建树、调度、配置烘焙、UGUI 入口与消费方契约测试 |
-| `TextPipeline.Runtime.Tests` | 全平台（`UNITY_INCLUDE_TESTS`） | 两种宿主组件的协程生命周期与取消验证 |
+- 宿主生命周期、布局绑定、跨帧驱动及渲染回归由 EditMode 和 PlayMode 测试覆盖。
 
 外部依赖关系：
 
@@ -30,44 +30,13 @@ flowchart LR
     TPE --> TMPE["Unity.TextMeshPro.Editor"]
 ```
 
-## 3. 端到端执行流水线
+## 3. 从写入到提交
 
-```mermaid
-sequenceDiagram
-    participant Caller as 调用方 / TMP.text
-    participant Host as TextPipeline / TextPipelineUGUI
-    participant Src as ITextSource[] (Source Sequence)
-    participant TMP as TMP_Text
-    participant Parser as TextInfoMarkupParser
-    participant Builder as InstanceTreeBuilder
-    participant Exec as PostProcessorExecute
-    participant Sink as ITextSink / ITextSinkCoroutine
-
-    Caller->>Host: SetOriginalText(input, pre, post)
-    Host->>Host: 停止旧 Sink 协程
-    opt withPreProcessing
-        Host->>Src: 按 Source Sequence 顺序 PreProcess
-        Src-->>Host: authoringText
-    end
-    opt withPostProcessing
-        Host->>TMP: UGUI ParseInputText() 或兼容路径 ForceMeshUpdate()
-        Host->>Parser: Analyse(authoringText, 输入字符数组及有效数量)
-        Parser-->>Host: MarkupParsePlan (FormalisedText)
-        Host->>TMP: text = FormalisedText & ForceMeshUpdate()
-        Host->>Parser: BindGenerated(label) 或 Bind(textMesh.textInfo)
-        Parser-->>Host: BoundDocument (按需提供 TextInfoRange)
-        Host->>Builder: Build(document) → InstanceTree (本次实例和路由)
-        Host->>Host: SortSinks() (按 Sink Sequence 校验并排序)
-        Host->>Sink: 统一回填全部 sink.TextPipeline = host
-        loop 按排序后顺序遍历每个 sink
-            Host->>Exec: Execute(sink, tree)
-            Exec->>Sink: 同步 PostProcess 或 StartSinkCoroutine
-        end
-        Host->>TMP: UpdateVertexData(All)
-    end
-```
-
-关键源码位于 `TextPipelinePostprocessor.Process`：两种宿主组件共享完全一致的解析、实例化、排序与执行核心。
+1. 两个宿主保存母本并按设置运行 Source。每次调用提交一个写入请求。只有持有写入权的回调能变更 TMP 和绑定布局。
+2. 解析器和语义分析器确定有效标签、配置值、方法参数、scope 与 mode。正式排版完成后核验字符范围，绑定失败终止本轮。
+3. ExecutionPlanBuilder 用 DFS 分发有效的正文与方法，按深度稳定收集。以具体类型、scope 和 mode 为键创建本轮实例，配置从同键祖先继承。执行器只持有扁平单元序列、实例容器和布局数据。
+4. 每次阶段运行有独立的 ExecutionContext。执行器每轮统一更新时间和计数，再依次处理 Persistence、Appearance、Disappearance。同一阶段外层先执行，同层按原文排列。完成登记按单元去重。
+5. 旧文本的退场结束后，新文本才写入。退场期间再次换文会终止旧轮并只保留最新请求。Skip 通知未完成单元呈现终态，StopEffects 解除当前计划。释放容器时每个实例只 Dispose 一次。
 
 ## 4. 双路径解析与正式布局绑定
 
@@ -87,8 +56,8 @@ sequenceDiagram
 | 节点 | 输入区间及数据 |
 | --- | --- |
 | `RootNode` | 完整输入、有序子节点 |
-| `BlockNode` | 正文区间、起止标记区间、标签名、原始 scope 和有序属性 |
-| `SingleMarkerNode` | 整个单标记、方法名、参数形式与字面量 |
+| `BlockNode` | 正文区间、起止标记区间、标签名、原始 scope 和 mode、有序属性 |
+| `SingleMarkerNode` | 整个单标记、方法名、原始 scope 和 mode、参数形式与字面量 |
 | `ContentNode` | 普通正文区间 |
 
 `SyntaxTree.Diagnostics` 提供原始诊断。`SemanticModel.Diagnostics` 按归属过滤并合并契约诊断。两者都使用输入坐标。分析结果由调用方按需使用。Editor 测试通过夹具创建独立 TMP 组件，首轮排版后将原文与 `textInfo` 交给 `TextInfoMarkupParser.Analyse`。使用独立字符串时，调用 `SyntaxParser.Parse`、`SemanticAnalyzer.Analyse` 和 `SemanticModel.GetText()` 即可查看保留字符。
@@ -110,50 +79,13 @@ sequenceDiagram
 | 标签映射 | `string`（标签名） | `Type`（Sink 类型） |
 | 属性名列表 | `Type` | `string[]` |
 | 属性契约 | `(Type, string)` | `MarkupPropertyAttribute` |
-| 类型化属性读取 | `(Type, string)` | 4 张分表：`Func<ITextSinkBase, float/int/string/bool>` |
-| 类型化属性写入 | `(Type, string)` | 4 张分表：`Action<ITextSinkBase, float/int/string/bool>` |
-| 方法委托 | `(Type, string)` | `Func<ITextSinkBase, object[], object>`（`void` 统一返回 `null`） |
-| 方法参数元数据 | `(Type, string)` | `RegisteredParameter[]`（含 `Name`、`Attribute`、`DefaultValue`） |
+注册表生成属性访问和方法调用委托。构建时根据实例读取属性默认值，再绑定每段的固定配置。方法参数只在构建时完成映射。MethodSegment 保存一次性调用，执行时不再查找注册表。
 
-**内存与分配特点**（实测见 [benchmarks.md](benchmarks.md)）：
-- 属性写入走类型化 `Action<ITextSinkBase, T>`。公开方法 `Set(instance, name, object)` 复用预装箱对象时未测得逐次分配，直接传入未装箱值类型会在调用侧装箱。
-- 公开方法 `Get(instance, name)` 返回 `object`，读取值类型（`float`/`int`/`bool`）仍会装箱。
-- 位置参数 `Invoke(instance, method, object[])` 复用参数数组时未测得逐次分配。`MarkupInject` 使用的具名参数重载 `Invoke(instance, method, KeyValuePair<string, object>[])` 每次会在内部 `.Select(...).ToArray()` 分配新数组。
-- 注册表重建会在启动/注册阶段产生表达式树编译开销，应与热路径分开评估。
 
-## 7. 实例生命周期、`SignPost` 与属性隔离
+## 7. 执行与渲染
 
-### 7.1 实例生命周期与本次执行集合
+每个 TextSegment 只包含分发给该实例的一段正文。引用枚举转发到当前 TMP_TextInfo 的字符数组。修改字符记录和网格是独立操作，实际可见效果通常还需按 materialReferenceIndex 和 vertexIndex 写入网格。不可见字符可能与下一个字符共享顶点位置。
 
-`InstanceTreeBuilder.Build(document)` 只处理有有效绑定的节点。默认作用域按标签名跨文本复用，非零作用域按标签名和 scope 在单次构建内共享。当前文档未用到的默认实例不参与排序与执行。宿主按 Sink Sequence 校验并排序，再为每个实例设置宿主引用。
+Original 保留原始快照，Baseline 只接收显式 Freeze 的范围和通道。每帧先恢复，再叠加未完成效果，最后提交。已完成单元退出调度，后续效果可以覆盖同一属性。Redraw 不执行方法或推进时钟。重建布局使旧快照失效，调用 Refresh 会重新绑定，也会创建新一轮实例。
 
-### 7.2 `SignPost` 剪枝与步骤收集
-
-构建器按节点顺序分配实例，逆序汇总每个块的路由，保持同级节点顺序。`InstanceTree.GetProcessor(node)` 查询自身实例，`GetSignPost(block)` 查询该块及后代涉及的实例。
-
-`PostProcessorExecute.Execute` 按 Sink 读取属性快照并遍历树。进入本实例的块时复制字典，应用语义层已转换的属性。其余块在当前效果生效或子树涉及该实例时继续遍历。未注册或无效块不修改继承状态。普通正文、放行单标记和子区间之间保留的字符按顺序生成 `TextSegment`。有效单标记使用已绑定的强类型实参，即使位于块外也能执行。最终同步与协程 Sink 均接收扁平的 `TextSegment[]`。
-
-### 7.3 `ScopedSegmentEnumerator` 隔离机制
-
-`TextSegment` 的构造函数属于构建层产物封装，而 `DoEffect` 与嵌套的 `ScopedSegmentEnumerator` 承担运行时属性作用域隔离（注意 `CoroutineType` 参数当前未被读取，见第 8 节第 3 条）：
-
-- **同步 `DoEffect`**：在 `try/finally` 内保存宿主当前快照 → 注入本段属性 → 若 `_range.CharacterCount != 0` 执行 `process(_range)`，否则若 `_method != null` 调用 `MethodInjectWithInvoke` → 恢复宿主快照。
-- **协程 `DoEffect`**：返回一个实现了 `IEnumerator, IDisposable` 的 `ScopedSegmentEnumerator`：
-  - 内部维护 `Stack<IEnumerator>`，手动压栈推进所有嵌套 `IEnumerator`，保证 `process(_range)` 与协程 `[MarkupMethod]` 的每一步都运行在同一属性作用域（`ExecuteCoroutineBody` 依次检查 `_range.CharacterCount != 0` 与 `_method != null`，因两种构造函数互斥，行为与同步版一致）。
-  - 每次 `MoveNext()` 前保存外部快照并注入 `_segmentProperties`；在 `finally` 中先无条件调用 `MarkupInject.GetSinkSnapshot(_sink)` 回存 `_segmentProperties`（**回调内修改的属性归该段私有**，也会在每次 `MoveNext()` 产生一次字典与值类型装箱分配），再恢复外部快照。
-  - 发生异常、自然结束或外部 `Dispose()` 时，按栈序清理全部 `IDisposable` 迭代器并聚合异常（`AggregateException`）。
-
-## 8. 当前边界与已知行为
-
-以下行为均经当前 **1.1.1** 源码核实，在规划业务方案或升级包时需特别留意：
-
-1. **隐式包依赖**：`package.json` 尚未声明 `com.dotline.superpower`，需由宿主工程显式配置 OpenUPM 与依赖。
-2. **转义未执行反转义**：`&<`、`&>`、`&&` 在 `SyntaxParser.ParseDocument` 中仅跳过诊断，未从 `FormalisedText` 中移除 `&`。
-3. **`CoroutineType` 未使用**：`TextSegment.DoEffect` 的 `coroutineType` 参数当前无效果，并行调度需由 Sink 自行驱动 `IEnumerator[]`。
-4. **`allowDefault = false` 严格禁止继承/默认值**：无论外层是否有非默认值，当前标签省略或显式写类型默认值均在解析期报错。
-5. **`TextPipeline.SetOriginalText` 返回值与事件**：返回值是预处理后的作者文本（非最终显示文本）；`TextPipeline.OnOriginalTextChange` 在当前实现中仅被未调用的 `OriginalText` `private set` 引用，`SetOriginalText` / `Refresh` 并不会触发它（`TextPipelineUGUI` 正常触发）。
-6. **`TextPipeline.StartSinkCoroutine` 缺少编辑态保护**：不同于 `TextPipelineUGUI`，独立 `TextPipeline` 未检查 `Application.IsPlaying(this)`。
-7. **`TextPipeline` 的 `PreProcess` 未判空**：`Source.PreProcess` 返回 `null` 时 `TextPipeline` 不会转为空串（`TextPipelineUGUI` 会 `?? string.Empty`）。
-8. **排版有效期**：同一组件再次排版可能复用字符数组，旧 `BoundDocument` 的范围不能跨刷新使用。
-9. **`TypeFinder` 缓存键不含 `assemblies`**：直接调用 `TypeFinder.FindDerivedTypes` 时，若以相同 `TBase` + namespace 传入不同程序集数组，会命中同一缓存键。
-10. **示例无多效果协同层**：持续效果各持一份网格快照，同一 TMP 上叠加多个顶点/颜色动画需业务侧自行协调。
+构建和中断细节见[实例构建与执行方案](refactor-plan/build-execute-refactor-plan.md)。

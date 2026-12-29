@@ -123,14 +123,14 @@ namespace TextPipeline.Postprocess
             if (value.Method != null)
             {
                 var marker = new SingleMarkerNode(nodes.Count, Current.Block, tagSpan, name.Value,
-                    value.Method, value.ScopeText, value.Parameters);
+                    value.Method, value.ScopeText, value.Parameters, value.ModeText);
                 Add(marker);
                 candidates.Add(new MarkupCandidate(CandidateKind.Single, tagSpan, name.Value, marker));
             }
             else
             {
                 var block = new BlockNode(nodes.Count, Current.Block, tagSpan, name.Value,
-                    value.ScopeText, value.Properties);
+                    value.ScopeText, value.Properties, value.ModeText);
                 Add(block);
                 candidates.Add(new MarkupCandidate(CandidateKind.Opening, tagSpan, name.Value, block));
                 stack.Add(new Frame(block));

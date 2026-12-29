@@ -16,9 +16,9 @@
 | `SetOriginalText` 返回值 | 返回 `_textCache`（**预处理后、去标签前**的作者文本） | 挂起未执行时返回 `input`，执行完成后返回 `_textCache`（同样**含自定义标签**） |
 | `OnOriginalTextChange` 触发 | **仅定义在 `private set` 属性中，当前 `SetOriginalText` / `Refresh` 并不会触发** | 当母本内容发生变化时由 `SetOriginalText` 自动触发（`Refresh` 不变时不触发） |
 | 未激活 / 重入处理 | 调用 `SetOriginalText` 会立即执行（未检查 `IsActive`） | 未就绪（未 Awake / 未激活 / `font == null` / `canvas == null`）或重入时保留最新请求，待 `OnEnable` 或 `LateUpdate` 执行 |
-| `StopEffects()` / 禁用 | 禁用 `TextPipeline` 会停止 Sink 协程且不影响 `textMesh` 可见性 | `StopEffects()` 只停协程、文字保持可见；禁用组件会同时禁用 TMP 渲染 |
-| Editor 预览 | 无自定义 Inspector，仅 `temporaryTexts` 只读展示 | `TextPipelineUGUIEditor` 将 **Text Input** 绑定至 `originalText`，提供只读显示预览、**Refresh** 按钮，且编辑态不启动协程 |
-| `StartSinkCoroutine` 保护 | 未检查 `Application.IsPlaying(this)` | 检查 `!Application.IsPlaying(this) || !IsActive()`，避免编辑态启动协程 |
+| 停止与跳过 | StopEffects 停止，SkipEffects 请求终态 | 同左 |
+| 禁用与销毁 | 结束调度并释放当前实例 | 同左 |
+| 编辑态预览 | 仅显示首帧 | 同左 |
 | `Source.PreProcess` 返回 `null` | **未判空**，会把 `_textCache` 设为 `null` | 自动 `?? string.Empty` |
 
 ### 1.1 `TextPipelineUGUI` 关键行为与旁路提醒
@@ -64,7 +64,7 @@ public sealed class DialogueView : MonoBehaviour
 ## 2. 生命周期与状态管理
 
 1. **启用自动处理**：两者默认 `processTextOnEnable = true`，启用时会自动重跑已保存的 `originalText`。如果由外部脚本在启用后立刻提交动态文本（如对象池或 Bootstrap 初始化），建议将 `processTextOnEnable` 设为 `false`，避免无谓地先跑一遍空文本或旧文本。
-2. **协程取消**：每次调用 `SetOriginalText` / `Refresh`、组件禁用（`OnDisable`）以及 `TextPipelineUGUI.OnDestroy` 时，宿主会停止它持有的全部 Sink 协程。
+- 正常换文会等待旧文本退场。其间再次写入将取代待处理请求。禁用会撤销旧轮次，重新启用按 processTextOnEnable 处理母本。
 3. **`Refresh()` 语义**：`Refresh()` 始终从保存的 `originalText` 重跑（**不会**从 `textMesh.text` 反读显示文本），因此在预处理链中修改外部变量后调用 `Refresh()` 会以最新外部状态重新展开母本中的占位符。
 4. **`TextPipeline` 编辑器自动同步**：`TextPipeline.OnValidate()` 仅在 `originalText` 为空时从 `textMesh.text` 初始化一次。
 
@@ -103,8 +103,7 @@ public sealed class DialogueView : MonoBehaviour
 - **多份同名资产阻断**：若全工程存在 **2 个及以上** 匹配的 `/Resources/Text TextPipeline Settings.asset`（常见于同时导入了带配置的示例包），烘焙会抛出 `BuildFailedException` 阻止 Play 和构建。请检查并只保留一份；如需使用某个旧资产的顺序，可在其 Inspector 点击 **将此配置导入 Project Settings**。
 - **关闭 Domain Reload 兼容**：`TextPipelineSettings` 在 `[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]` 重置 `_instance` 并清理字典缓存。
 - **不要直接手改磁盘文件**：Unity 打开期间，`TextPipelineProjectSettings.instance` 缓存在内存中；仅用外部文本编辑器修改 `ProjectSettings/TextPipelineSettings.asset` 可能在下一次烘焙时被内存单例覆盖。
-- **未配置 Sink / 删除旧类型**：
-  - 文本中解析出未在 **Sink Sequence** 中配置的 Sink 时，管线抛出 `InvalidOperationException`，列出全部缺失类型名。
+只为 Source 设置顺序。效果由标记注册表识别，并按阶段和嵌套深度执行。
   - 配置中残留已删除/重命名的类型全名时，`TextPipelineSettings.ParseTypes` 会输出警告并跳过该条目。
 
 ## 5. 自定义 `.asmdef` 程序集注册
@@ -112,7 +111,7 @@ public sealed class DialogueView : MonoBehaviour
 运行时（`BeforeSceneLoad`）与编辑态预览（`TextPipelineUGUIEditor`）默认**只自动扫描两个程序集**：
 
 1. `Assembly-CSharp`
-2. `TextPipeline` 运行时程序集（`typeof(ITextSinkBase).Assembly`）
+2. `TextPipeline` 运行时程序集（`typeof(global::TextPipeline.ITextSink).Assembly`）
 
 如果你的 Sink 写在独立 `.asmdef`（如 `Game.UI.TextEffects`）中，需要自行在启动阶段调用 `MarkupRegistry.RegisterMarkups`：
 
@@ -128,7 +127,7 @@ public static class GameTextMarkupBootstrap
     private static readonly string[] TargetAssemblies =
     {
         "Assembly-CSharp",
-        typeof(ITextSinkBase).Assembly.GetName().Name,
+        typeof(global::TextPipeline.ITextSink).Assembly.GetName().Name,
         "Game.UI.TextEffects" // 替换为你的自定义 asmdef 名称
     };
 
@@ -153,21 +152,21 @@ public static class GameTextMarkupBootstrap
 
 > **极其重要**：`MarkupRegistry.RegisterMarkups` **第一件事就是清空所有 13 张注册表**，然后仅按传入的程序集集合重建。**切勿只传入单个新增程序集**，否则会抹掉 `Assembly-CSharp` 或其他模块中已有的 Sink（例如已导入的示例 Sink）。此外，若开启了禁用 Domain Reload，请确保注册逻辑在每次进入 Play 时仍能按预期执行。
 
-> **关于 `TypeFinder`**：`Project Settings > Text Pipeline` 下拉菜单通过 `TypeFinder.FindDerivedTypes<T>()` 扫描所有已加载程序集，因此在自定义 `.asmdef` 里的 Sink/Source 会直接出现在下拉菜单中；**但运行期解析仍然依赖 `MarkupRegistry.RegisterMarkups`**。
+自定义程序集中的 Source 仍需配置预处理顺序。
 
 ## 6. 性能与多效果协同建议
 
-- **独立网格优先**：多个持续修改顶点或颜色的动画 Sink 若作用于同一 TMP 对象，容易相互覆盖。除非业务层明确约定共同的顶点基准与 `Sink Sequence` 顺序，建议按独立表现拆分成不同的 TMP 对象。
+- 使用同一布局的不同效果共享数据，帧首恢复基线，活跃单元依次叠加，帧尾统一提交。
 - **减少高频全量重建**。开启后处理时，`TextPipelineUGUI` 默认先解析 TMP 输入，再对正式文本执行一次 `ForceMeshUpdate()`。外挂式 `TextPipeline`、使用 TMP `textPreprocessor` 或 Linked 模式的 UGUI 仍执行两次。两条路径都会解析建树并重启效果，避免每帧重新提交相同的 HUD 文本。
 - **检查渲染回调**。轻量路径不为带自定义标记的原文生成网格，`OnPreRenderText` 只收到正式布局。需要首轮回调的集成可使用外挂式宿主。截断时自动省略号不参与效果，位于截断点或更晚的单标记不会触发。
-- **布局变化后刷新**：字号、字体、RectTransform 宽度变化后，TMP 网格会重新排版，使用顶点快照的动画 Sink 需要宿主调用 `Refresh()` 重新采集基准。
+- TMP 重建布局后调用 Refresh 重新绑定。Redraw 只重复提交有效布局。
 - **关注隐性分配**：`MarkupRegistry` 虽然使用编译委托，但 `Get` 返回 `object` 会装箱值类型，命名参数版 `Invoke` 每次会分配参数数组。详见 [性能与 GC 基准报告](benchmarks.md)。
 
 ## 7. 集成上线检查清单
 
 - [ ] `Packages/manifest.json` 已显式包含 OpenUPM `com.dotline` 与 `com.dotline.superpower: 1.0.1`。
 - [ ] 全项目仅有一份 `Resources/Text TextPipeline Settings.asset`。
-- [ ] 所有用到的 Sink 与 Source 均已加入 **Edit > Project Settings > Text Pipeline** 并确认顺序正确。
+- [ ] Source 已配置顺序，标签已注册。
 - [ ] 若 Sink 位于自定义 `.asmdef`，已完整传入所有包含 Sink 的程序集调用 `MarkupRegistry.RegisterMarkups`。
 - [ ] 使用 `TextPipelineUGUI` 的调用方已统一走 `.text = ...` 或 `SetOriginalText(...)`，未误用 `SetText` / `SetCharArray`。
 - [ ] 若关闭了 `processTextOnEnable`，确认业务代码在正确时机显式提交了初始文本。

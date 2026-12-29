@@ -27,29 +27,23 @@ namespace TextPipeline.Runtime.Tests
         }
 
         [Markup("lift")]
-        public sealed class LiftSink : ITextSink
+        public sealed class LiftSink : TextSink
         {
             public static int Calls;
             public static int Moved;
-            public ITextPipeline TextPipeline { get; set; }
-
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
                 Calls++;
-                foreach (var segment in segments) segment.DoEffect(this, Lift);
-            }
-
-            private void Lift(TextInfoRange range)
-            {
-                var meshes = TextPipeline.textMesh.textInfo.meshInfo;
-                for (int i = 0; i < range.CharacterCount; ++i)
+                var meshes = segment.TextInfo.meshInfo;
+                foreach (ref var ch in segment)
                 {
-                    ref var ch = ref range.CharacterAt(i);
                     if (!ch.isVisible) continue;
                     var vertices = meshes[ch.materialReferenceIndex].vertices;
                     for (int j = 0; j < 4; ++j) vertices[ch.vertexIndex + j].y += 1;
                     Moved++;
                 }
+                context.Freeze(segment, TextChannels.Vertices);
+                context.TryComplete(segment);
             }
         }
 
@@ -59,7 +53,6 @@ namespace TextPipeline.Runtime.Tests
             _previous = (TextPipelineSettings)Settings.GetValue(null);
             _settings = ScriptableObject.CreateInstance<TextPipelineSettings>();
             Register("sourceSequenceTypeNames", typeof(SpaceSource));
-            Register("sinkSequenceTypeNames", typeof(LiftSink));
             Settings.SetValue(null, _settings);
             MarkupRegistry.RegisterMarkups(new[] { typeof(LiftSink).Assembly });
         }
@@ -120,7 +113,7 @@ namespace TextPipeline.Runtime.Tests
         private static readonly string[] Stages =
         {
             "Preprocess", "TMP.Authoring", "Extract", "Parse", "Semantic", "Formalise",
-            "TMP.Formal", "Bind", "Build", "PrepareSinks", "Execute", "UpdateVertexData"
+            "TMP.Formal", "Bind", "Build", "Execute", "UpdateVertexData"
         };
 
         private static string Repeat(string value, int count) => string.Concat(Enumerable.Repeat(value, count));
@@ -167,7 +160,7 @@ namespace TextPipeline.Runtime.Tests
                 ? new[] { visible.Length }
                 : new[] { inputLength, visible.Length };
             Assert.AreEqual(expectedLayouts, layouts);
-            Assert.AreEqual(scenario == "plain" ? 0 : 1, LiftSink.Calls);
+            Assert.AreEqual(scenario != "plain", LiftSink.Calls > 0);
             Assert.AreEqual(scenario != "plain", LiftSink.Moved > 0);
 
             // No assertions, input generation, recorder setup or logging inside the timed loop.
@@ -181,13 +174,13 @@ namespace TextPipeline.Runtime.Tests
             }
 
             Run();
-            Measure(Run, iterations); // Warm the profiler infrastructure.
+            Measure(Run, iterations, scenario != "plain"); // Warm the profiler infrastructure.
             var control = new double[samples];
             var windows = new Window[samples];
             for (int i = 0; i < samples; ++i)
             {
                 control[i] = Run();
-                windows[i] = Measure(Run, iterations);
+                windows[i] = Measure(Run, iterations, scenario != "plain");
             }
 
             Array.Sort(control);
@@ -275,7 +268,7 @@ namespace TextPipeline.Runtime.Tests
             public readonly double[] Values = new double[Stages.Length];
         }
 
-        private static Window Measure(Func<double> run, int iterations)
+        private static Window Measure(Func<double> run, int iterations, bool hasEffects)
         {
             var result = new Window();
             var recorders = new ProfilerRecorder[Stages.Length];
@@ -293,7 +286,8 @@ namespace TextPipeline.Runtime.Tests
                     Assert.AreEqual("TimeNanoseconds", recorder.UnitType.ToString(), Stages[i]);
                     Assert.AreEqual(1, recorder.Count, Stages[i]);
                     var sample = recorder.GetSample(0);
-                    Assert.AreEqual(iterations, sample.Count, Stages[i]);
+                    bool effectOnly = Stages[i] is "Build" or "Execute" or "UpdateVertexData";
+                    Assert.AreEqual(effectOnly && !hasEffects ? 0 : iterations, sample.Count, Stages[i]);
                     result.Values[i] = sample.Value / 1000.0 / iterations;
                 }
                 return result;

@@ -36,10 +36,8 @@ namespace TextPipeline
         }
 
         // 实际序列化的是类型全名（Type 本身不可被 Unity 序列化）
-        [SerializeField] private List<string> sinkSequenceTypeNames = new List<string>();
         [SerializeField] private List<string> sourceSequenceTypeNames = new List<string>();
 
-        private Type[] SinkSequence => ParseTypes(sinkSequenceTypeNames);
         private Type[] SourceSequence => ParseTypes(sourceSequenceTypeNames);
 
         private static Type[] ParseTypes(List<string> names)
@@ -57,7 +55,6 @@ namespace TextPipeline
         }
 
         private Dictionary<Type, int> _textSources;
-        private Dictionary<Type, int> _textSinks;
 
         public Dictionary<Type, int> TextSources
         {
@@ -75,26 +72,9 @@ namespace TextPipeline
             }
         }
 
-        public Dictionary<Type, int> TextSinks
-        {
-            get
-            {
-                if (_textSinks == null)
-                {
-                    _textSinks = new Dictionary<Type, int>();
-                    var pair = SinkSequence.Select((value, index) => new { value, index });
-                    foreach (var p in pair)
-                        _textSinks.Add(p.value, p.index);
-                }
-
-                return _textSinks;
-            }
-        }
-
         private void ClearCache()
         {
             _textSources = null;
-            _textSinks = null;
         }
 
         private void OnEnable() => ClearCache();

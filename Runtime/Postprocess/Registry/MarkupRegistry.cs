@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Collections;
 using UnityEngine;
 
 namespace TextPipeline.Postprocess
@@ -11,7 +10,7 @@ namespace TextPipeline.Postprocess
     public static class MarkupRegistry
     {
         private const string ProjectAssemblyName = "Assembly-CSharp";
-        private static readonly Type InterfaceType = typeof(ITextSinkBase);
+        private static readonly Type InterfaceType = typeof(ITextSink);
         private static readonly string RuntimeAssemblyName = InterfaceType.Assembly.GetName().Name;
 
         private static readonly Dictionary<string, Type> MarkupLookup = new();
@@ -21,31 +20,31 @@ namespace TextPipeline.Postprocess
         private static readonly Dictionary<(Type type, string property), MarkupPropertyAttribute>
             PropertyLookup = new();
 
-        private static readonly Dictionary<(Type type, string property), Func<ITextSinkBase, float>> FloatGetterLookup =
+        private static readonly Dictionary<(Type type, string property), Func<object, float>> FloatGetterLookup =
             new();
 
-        private static readonly Dictionary<(Type type, string property), Func<ITextSinkBase, int>> INTGetterLookup =
+        private static readonly Dictionary<(Type type, string property), Func<object, int>> INTGetterLookup =
             new();
 
-        private static readonly Dictionary<(Type type, string property), Func<ITextSinkBase, string>>
+        private static readonly Dictionary<(Type type, string property), Func<object, string>>
             StringGetterLookup = new();
 
-        private static readonly Dictionary<(Type type, string property), Func<ITextSinkBase, bool>> BoolGetterLookup =
+        private static readonly Dictionary<(Type type, string property), Func<object, bool>> BoolGetterLookup =
             new();
 
-        private static readonly Dictionary<(Type type, string property), Action<ITextSinkBase, string>>
+        private static readonly Dictionary<(Type type, string property), Action<object, string>>
             StringSetterLookup = new();
 
-        private static readonly Dictionary<(Type type, string property), Action<ITextSinkBase, float>>
+        private static readonly Dictionary<(Type type, string property), Action<object, float>>
             FloatSetterLookup = new();
 
-        private static readonly Dictionary<(Type type, string property), Action<ITextSinkBase, int>> IntSetterLookup =
+        private static readonly Dictionary<(Type type, string property), Action<object, int>> IntSetterLookup =
             new();
 
-        private static readonly Dictionary<(Type type, string property), Action<ITextSinkBase, bool>> BoolSetterLookup =
+        private static readonly Dictionary<(Type type, string property), Action<object, bool>> BoolSetterLookup =
             new();
 
-        private static readonly Dictionary<(Type type, string method), Func<ITextSinkBase, object[], object>>
+        private static readonly Dictionary<(Type type, string method), Func<object, object[], object>>
             MethodLookup = new();
 
         private sealed class RegisteredParameter
@@ -55,7 +54,9 @@ namespace TextPipeline.Postprocess
             public object DefaultValue;
         }
 
-        public static object Get(ITextSinkBase instance, string property)
+        public static object Get(ITextSink instance, string property) => ReadProperty(instance, property);
+
+        internal static object ReadProperty(object instance, string property)
         {
             var type = instance.GetType();
             if (FloatGetterLookup.TryGetValue((type, property), out var floatGetter))
@@ -70,7 +71,7 @@ namespace TextPipeline.Postprocess
             return null;
         }
 
-        public static void Set(ITextSinkBase instance, string property, object value)
+        public static void Set(ITextSink instance, string property, object value)
         {
             var type = instance.GetType();
             if (FloatSetterLookup.TryGetValue((type, property), out var floatSetter))
@@ -105,7 +106,7 @@ namespace TextPipeline.Postprocess
                 Debug.LogError($"No Setter Found By {type}.{property}!");
         }
 
-        public static object Invoke(ITextSinkBase instance, string method, object[] arguments)
+        public static object Invoke(ITextSink instance, string method, object[] arguments)
         {
             var path = (instance.GetType(), method);
             if (arguments == null) throw new ArgumentNullException(nameof(arguments));
@@ -114,7 +115,7 @@ namespace TextPipeline.Postprocess
             return MethodLookup[path](instance, arguments);
         }
 
-        public static object Invoke(ITextSinkBase instance, string method, KeyValuePair<string, object>[] args)
+        public static object Invoke(ITextSink instance, string method, KeyValuePair<string, object>[] args)
         {
             if (args == null) throw new ArgumentNullException(nameof(args));
             var type = instance.GetType();
@@ -122,8 +123,17 @@ namespace TextPipeline.Postprocess
             return MethodLookup[(type, method)](instance, arguments);
         }
 
+        internal static Action BindMethod(ITextSink sink, string method,
+            IReadOnlyList<KeyValuePair<string, object>> values)
+        {
+            var path = (sink.GetType(), method);
+            var invoke = MethodLookup[path];
+            var arguments = ResolveMethodArguments(path, values);
+            return () => invoke(sink, arguments);
+        }
+
         private static object[] ResolveMethodArguments((Type type, string method) path,
-            KeyValuePair<string, object>[] args)
+            IReadOnlyList<KeyValuePair<string, object>> args)
         {
             var parameters = ParameterLookup[path];
             object[] values = parameters.Select(parameter => parameter.DefaultValue).ToArray();
@@ -240,9 +250,7 @@ namespace TextPipeline.Postprocess
                 {
                     if (type.IsAbstract || type.IsInterface || type.IsGenericTypeDefinition)
                         continue;
-                    if (!InterfaceType.IsAssignableFrom(type))
-                        continue;
-                    RegisterMarkup(type);
+                    if (InterfaceType.IsAssignableFrom(type)) RegisterMarkup(type);
                 }
             }
         }
@@ -283,7 +291,7 @@ namespace TextPipeline.Postprocess
                 var paramInfos = method.GetParameters();
                 if (!ValidName(methodAttribute.Name) || MethodLookup.ContainsKey((type, methodAttribute.Name)) ||
                     method.ContainsGenericParameters ||
-                    (method.ReturnType != typeof(void) && !typeof(IEnumerator).IsAssignableFrom(method.ReturnType)))
+                    method.ReturnType != typeof(void))
                 {
                     Debug.LogError(
                         $"Invalid [MarkupMethod(\"{methodAttribute.Name}\")] on {type.FullName}.{method.Name}.");
@@ -331,7 +339,7 @@ namespace TextPipeline.Postprocess
 
         private static void GenerateMethods(MethodInfo method, (Type type, string method) path)
         {
-            var sink = Expression.Parameter(typeof(ITextSinkBase), "sink");
+            var sink = Expression.Parameter(typeof(object), "sink");
             var arguments = Expression.Parameter(typeof(object[]), "arguments");
             var parameters = method.GetParameters()
                 .Select((parameter, index) => (Expression)Expression.Convert(
@@ -341,7 +349,7 @@ namespace TextPipeline.Postprocess
                 ? Expression.Block(call, Expression.Constant(null, typeof(object)))
                 : Expression.Convert(call, typeof(object));
             MethodLookup.Add(path,
-                Expression.Lambda<Func<ITextSinkBase, object[], object>>(body, sink, arguments).Compile());
+                Expression.Lambda<Func<object, object[], object>>(body, sink, arguments).Compile());
         }
 
         private static void RegisterProperties(Type type)
@@ -376,29 +384,29 @@ namespace TextPipeline.Postprocess
         private static void GenerateGetter(PropertyInfo property, (Type type, string property) path,
             MarkupDataType dataType)
         {
-            var param = Expression.Parameter(typeof(ITextSinkBase), "sink");
+            var param = Expression.Parameter(typeof(object), "sink");
             var body = Expression.Property(Expression.Convert(param, property.DeclaringType), property);
             UnaryExpression convert;
             switch (dataType)
             {
                 case MarkupDataType.String:
                     convert = Expression.Convert(body, typeof(string));
-                    var getterString = Expression.Lambda<Func<ITextSinkBase, string>>(convert, param).Compile();
+                    var getterString = Expression.Lambda<Func<object, string>>(convert, param).Compile();
                     StringGetterLookup.Add(path, getterString);
                     break;
                 case MarkupDataType.Float:
                     convert = Expression.Convert(body, typeof(float));
-                    var getterFloat = Expression.Lambda<Func<ITextSinkBase, float>>(convert, param).Compile();
+                    var getterFloat = Expression.Lambda<Func<object, float>>(convert, param).Compile();
                     FloatGetterLookup.Add(path, getterFloat);
                     break;
                 case MarkupDataType.Int:
                     convert = Expression.Convert(body, typeof(int));
-                    var getterInt = Expression.Lambda<Func<ITextSinkBase, int>>(convert, param).Compile();
+                    var getterInt = Expression.Lambda<Func<object, int>>(convert, param).Compile();
                     INTGetterLookup.Add(path, getterInt);
                     break;
                 case MarkupDataType.Boolean:
                     convert = Expression.Convert(body, typeof(bool));
-                    var getterBool = Expression.Lambda<Func<ITextSinkBase, bool>>(convert, param).Compile();
+                    var getterBool = Expression.Lambda<Func<object, bool>>(convert, param).Compile();
                     BoolGetterLookup.Add(path, getterBool);
                     break;
                 default:
@@ -409,7 +417,7 @@ namespace TextPipeline.Postprocess
         private static void GenerateSetter(PropertyInfo property, (Type type, string property) path,
             MarkupDataType dataType)
         {
-            var instance = Expression.Parameter(typeof(ITextSinkBase), "sink");
+            var instance = Expression.Parameter(typeof(object), "sink");
             var left = Expression.Property(Expression.Convert(instance, property.DeclaringType), property);
             ParameterExpression value;
             switch (dataType)
@@ -418,7 +426,7 @@ namespace TextPipeline.Postprocess
                     value = Expression.Parameter(typeof(string), "value");
                     var assignString = Expression.Assign(left, value);
                     var setterString = Expression
-                        .Lambda<Action<ITextSinkBase, string>>(Expression.Block(assignString, Expression.Empty()),
+                        .Lambda<Action<object, string>>(Expression.Block(assignString, Expression.Empty()),
                             instance, value).Compile();
                     StringSetterLookup.Add(path, setterString);
                     break;
@@ -426,7 +434,7 @@ namespace TextPipeline.Postprocess
                     value = Expression.Parameter(typeof(float), "value");
                     var assignFloat = Expression.Assign(left, value);
                     var setterFloat = Expression
-                        .Lambda<Action<ITextSinkBase, float>>(Expression.Block(assignFloat, Expression.Empty()),
+                        .Lambda<Action<object, float>>(Expression.Block(assignFloat, Expression.Empty()),
                             instance, value).Compile();
                     FloatSetterLookup.Add(path, setterFloat);
                     break;
@@ -434,7 +442,7 @@ namespace TextPipeline.Postprocess
                     value = Expression.Parameter(typeof(int), "value");
                     var assignInt = Expression.Assign(left, value);
                     var setterInt = Expression
-                        .Lambda<Action<ITextSinkBase, int>>(Expression.Block(assignInt, Expression.Empty()), instance,
+                        .Lambda<Action<object, int>>(Expression.Block(assignInt, Expression.Empty()), instance,
                             value).Compile();
                     IntSetterLookup.Add(path, setterInt);
                     break;
@@ -442,7 +450,7 @@ namespace TextPipeline.Postprocess
                     value = Expression.Parameter(typeof(bool), "value");
                     var assignBool = Expression.Assign(left, value);
                     var setterBool = Expression
-                        .Lambda<Action<ITextSinkBase, bool>>(Expression.Block(assignBool, Expression.Empty()), instance,
+                        .Lambda<Action<object, bool>>(Expression.Block(assignBool, Expression.Empty()), instance,
                             value).Compile();
                     BoolSetterLookup.Add(path, setterBool);
                     break;

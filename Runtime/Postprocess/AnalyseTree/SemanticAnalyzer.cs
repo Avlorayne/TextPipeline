@@ -54,6 +54,20 @@ namespace TextPipeline.Postprocess
             if (scopeText != null && !int.TryParse(scopeText, NumberStyles.None, CultureInfo.InvariantCulture, out scope))
                 return Fail(MarkupParseErrorKind.Contract, "scope 必须是 Int32 范围内的非负整数。");
 
+            string modeText = marker != null ? marker.ModeText : block.ModeText;
+            var mode = ExecutionMode.Persistence;
+            if (modeText != null)
+            {
+                switch (modeText)
+                {
+                    case nameof(ExecutionMode.Persistence): break;
+                    case nameof(ExecutionMode.Appearance): mode = ExecutionMode.Appearance; break;
+                    case nameof(ExecutionMode.Disappearance): mode = ExecutionMode.Disappearance; break;
+                    default: return Fail(MarkupParseErrorKind.Contract,
+                        "mode 必须为 Appearance、Persistence 或 Disappearance。");
+                }
+            }
+
             string method = marker?.MethodName;
             IReadOnlyList<NamedValue> pairs;
             if (marker == null)
@@ -106,7 +120,7 @@ namespace TextPipeline.Postprocess
                 if (!declaration.allowDefault && !seen.Contains(declaration.name))
                     return Fail(MarkupParseErrorKind.Contract, $"{target} 的{field} \"{declaration.name}\" 不允许省略。");
 
-            return new MarkupBinding(type, scope, values);
+            return new MarkupBinding(type, scope, mode, values);
         }
 
         private static object ConvertValue(MarkupDataType type, ParsedValue value)

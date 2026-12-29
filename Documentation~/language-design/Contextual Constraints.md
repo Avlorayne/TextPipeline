@@ -70,3 +70,6 @@ type(B.start) = type(B.end)
 ### C5. 标识符比较
 
 `type`、`func`、`param` 均必须符合 [词法与语法](Lexical%20Structure.md) 的 `name` 产生式，并按 `StringComparison.Ordinal` 完全相等比较，不得做大小写归一化。
+
+
+阶段选项 `mode` 必须是 Appearance、Persistence 或 Disappearance。省略时取 Persistence，每个标签独立选择。

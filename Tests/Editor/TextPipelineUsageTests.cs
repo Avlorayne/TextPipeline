@@ -16,7 +16,7 @@ namespace TextPipeline.Editor.Tests
     public sealed class TextPipelineUsageTests
     {
         [Markup("audit")]
-        public sealed class AuditSink : ITextSink
+        public sealed class AuditSink : TextSink
         {
             public static readonly List<(AuditSink sink, string tone, string text)> ProcessedContent = new();
             public static readonly List<(AuditSink sink, string message)> MarkerCalls = new();
@@ -24,7 +24,6 @@ namespace TextPipeline.Editor.Tests
             [MarkupProperty("tone", MarkupDataType.String)]
             public string Tone { get; set; } = "default";
 
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupMethod("mark")]
             public void Mark([MarkupParam("message", MarkupDataType.String)] string message)
@@ -32,20 +31,13 @@ namespace TextPipeline.Editor.Tests
                 MarkerCalls.Add((this, message));
             }
 
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
-                foreach (var segment in segments)
-                {
-                    segment.DoEffect(this, content =>
-                    {
-                        var characters = new char[content.CharacterCount];
-                        var index = 0;
-                        foreach (var character in content)
-                            characters[index++] = character.character;
-
-                        ProcessedContent.Add((this, Tone, new string(characters)));
-                    });
-                }
+                var characters = new char[segment.CharacterCount];
+                int index = 0;
+                foreach (ref var glyph in segment) characters[index++] = glyph.character;
+                ProcessedContent.Add((this, (string)segment.Config["tone"], new string(characters)));
+                context.TryComplete(segment);
             }
 
             public static void Reset()
@@ -102,24 +94,19 @@ namespace TextPipeline.Editor.Tests
                 "<audit:mark(message:\"scope-one\") | scope = 1>" +
                 "<audit : tone = \"scope-one\" | scope = 1>D</audit>");
 
-            var tree = new InstanceTreeBuilder().Build(document);
-            var sinks = tree.Sinks.Cast<AuditSink>().ToArray();
-
-            Assert.That(sinks, Has.Length.EqualTo(2),
-                "The default scope and scope=1 must receive separate instances.");
-
-            foreach (var sink in sinks)
-                PostProcessorExecute.Execute(sink, tree);
+            using var plan = ExecutionPlanBuilder.Build(document);
+            var units = plan[ExecutionMode.Persistence];
+            new ExecutionStage(ExecutionMode.Persistence, units).Tick(0f);
 
             var defaultScopeSink = AuditSink.ProcessedContent.Single(item => item.text == "B").sink;
             var scopeOneSink = AuditSink.ProcessedContent.Single(item => item.text == "D").sink;
 
             Assert.That(AuditSink.ProcessedContent.Select(item => (item.tone, item.text)), Is.EqualTo(new[]
             {
-                ("inner", "A"),
                 ("outer", "B"),
                 ("sibling", "C"),
-                ("scope-one", "D")
+                ("scope-one", "D"),
+                ("inner", "A")
             }));
             Assert.That(defaultScopeSink, Is.Not.SameAs(scopeOneSink));
             Assert.That(AuditSink.MarkerCalls, Is.EqualTo(new[] { (scopeOneSink, "scope-one") }));
@@ -136,9 +123,9 @@ namespace TextPipeline.Editor.Tests
                 "<audit>A<x>B</x>C<other:mark(\"x > y\")></orphan><x.foo>" +
                 "<audit : tone=true>D<audit : tone=\"valid\">E</audit></audit>" +
                 "<audit:mark(\"one\")><audit:mark(\"two\")></audit>");
-            var tree = new InstanceTreeBuilder().Build(document);
-            var sink = tree.Sinks.Single();
-            PostProcessorExecute.Execute(sink, tree);
+            using var plan = ExecutionPlanBuilder.Build(document);
+            var units = plan[ExecutionMode.Persistence];
+            new ExecutionStage(ExecutionMode.Persistence, units).Tick(0f);
             Assert.That(string.Concat(AuditSink.ProcessedContent.Select(item => item.text)),
                 Is.EqualTo("A<x>B</x>C<other:mark(\"x > y\")></orphan><x.foo>DE"));
             Assert.That(AuditSink.ProcessedContent.Last().tone, Is.EqualTo("valid"));
@@ -149,18 +136,20 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Build_NoInactiveCachedSinkIsScheduledForInvalidInput()
         {
-            var builder = new InstanceTreeBuilder();
-            var first = builder.Build(MarkupTestLayout.Bind("<audit>A</audit>"));
-            Assert.That(builder.Build(MarkupTestLayout.Bind("<audit : tone=true>B</audit>")).Sinks, Is.Empty);
-            Assert.That(builder.Build(MarkupTestLayout.Bind("<other>C</other>")).Sinks, Is.Empty);
-            var last = builder.Build(MarkupTestLayout.Bind("<audit>D</audit>"));
-            Assert.That(last.Sinks.Single(), Is.SameAs(first.Sinks.Single()));
+            using var first = ExecutionPlanBuilder.Build(MarkupTestLayout.Bind("<audit>A</audit>"));
+            using var invalid = ExecutionPlanBuilder.Build(MarkupTestLayout.Bind("<audit : tone=true>B</audit>"));
+            using var unknown = ExecutionPlanBuilder.Build(MarkupTestLayout.Bind("<other>C</other>"));
+            using var last = ExecutionPlanBuilder.Build(MarkupTestLayout.Bind("<audit>D</audit>"));
+            const ExecutionMode mode = ExecutionMode.Persistence;
+            Assert.That(invalid[mode], Is.Empty);
+            Assert.That(unknown[mode], Is.Empty);
+            Assert.That(last[mode].Single().Sink, Is.Not.SameAs(first[mode].Single().Sink));
         }
 
         [Test]
-        public void SetOriginalText_UsesConfiguredSinksThroughThePublicPipelineEntryPoint()
+        public void SetOriginalText_UsesRegisteredSinksThroughThePublicPipelineEntryPoint()
         {
-            ConfigureSinkSequence(typeof(AuditSink));
+            ConfigureSettings();
 
             _pipelineObject = new GameObject("TextPipeline public-use test", typeof(RectTransform), typeof(Canvas),
                 typeof(CanvasRenderer));
@@ -182,15 +171,13 @@ namespace TextPipeline.Editor.Tests
             Assert.That(AuditSink.ProcessedContent, Has.Count.EqualTo(1));
             Assert.That(AuditSink.ProcessedContent[0].tone, Is.EqualTo("public"));
             Assert.That(AuditSink.ProcessedContent[0].text, Is.EqualTo("A"));
-            Assert.That(AuditSink.ProcessedContent[0].sink.TextPipeline, Is.SameAs(pipeline));
 
             var firstInstance = AuditSink.ProcessedContent[0].sink;
             AuditSink.Reset();
             pipeline.SetOriginalText("<audit : tone = \"second\">B</audit>");
 
             Assert.That(AuditSink.ProcessedContent, Has.Count.EqualTo(1));
-            Assert.That(AuditSink.ProcessedContent[0].sink, Is.SameAs(firstInstance),
-                "A pipeline owns a sink instance for its full component lifetime.");
+            Assert.That(AuditSink.ProcessedContent[0].sink, Is.Not.SameAs(firstInstance));
             Assert.That(AuditSink.ProcessedContent[0].tone, Is.EqualTo("second"));
             Assert.That(AuditSink.ProcessedContent[0].text, Is.EqualTo("B"));
         }
@@ -198,7 +185,7 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void SetOriginalText_PreservesTmpRichTextWhileRemovingPipelineMarkup()
         {
-            ConfigureSinkSequence(typeof(AuditSink));
+            ConfigureSettings();
 
             _pipelineObject = new GameObject("TextPipeline rich-text test", typeof(RectTransform), typeof(Canvas),
                 typeof(CanvasRenderer));
@@ -224,7 +211,7 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void SetOriginalText_RunsConfiguredSourcesBeforeMarkupParsing()
         {
-            ConfigureSinkSequence(typeof(AuditSink));
+            ConfigureSettings();
             ConfigureSourceSequence(typeof(AuthoringSource));
 
             _pipelineObject = new GameObject("TextPipeline source test", typeof(RectTransform), typeof(Canvas),
@@ -252,7 +239,7 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Lifecycle_OnEnableThenStart_ProcessesInitialTextOnlyOnce()
         {
-            ConfigureSinkSequence(typeof(AuditSink));
+            ConfigureSettings();
 
             _pipelineObject = new GameObject("TextPipeline lifecycle test", typeof(RectTransform), typeof(Canvas),
                 typeof(CanvasRenderer));
@@ -269,7 +256,9 @@ namespace TextPipeline.Editor.Tests
             pipeline.processTextOnEnable = true;
 
             InvokeLifecycleMethod(pipeline, "OnEnable");
-            InvokeLifecycleMethod(pipeline, "Start");
+            // Unity only calls Start when the component declares it.
+            typeof(TextPipeline).GetMethod("Start", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                ?.Invoke(pipeline, null);
 
             Assert.That(AuditSink.ProcessedContent.Select(item => (item.tone, item.text)),
                 Is.EqualTo(new[] { ("lifecycle", "A") }));
@@ -281,43 +270,23 @@ namespace TextPipeline.Editor.Tests
             var document = MarkupTestLayout.Bind(
                 "<audit>A</audit><audit | scope = 0>B</audit><audit | scope = 2>C</audit>");
 
-            var tree = new InstanceTreeBuilder().Build(document);
-            var sinks = tree.Sinks.Cast<AuditSink>().ToArray();
-
-            Assert.That(sinks, Has.Length.EqualTo(2));
-            Assert.That(tree.GetProcessor(document.Root.Children[0]),
-                Is.SameAs(tree.GetProcessor(document.Root.Children[1])));
-            Assert.That(tree.GetProcessor(document.Root.Children[2]),
-                Is.Not.SameAs(tree.GetProcessor(document.Root.Children[0])));
+            using var plan = ExecutionPlanBuilder.Build(document);
+            var units = plan[ExecutionMode.Persistence];
+            Assert.That(units[0].Sink, Is.SameAs(units[1].Sink));
+            Assert.That(units[2].Sink, Is.Not.SameAs(units[0].Sink));
         }
 
         [Test]
-        public void SortSinks_ReportsEveryParsedSinkTypeMissingFromSettings()
+        public void RegisteredSink_RequiresNoSettingsEntry()
         {
-            ConfigureSinkSequence();
-
-            _pipelineObject = new GameObject("TextPipeline sort test");
-            _pipelineObject.SetActive(false);
-            var pipeline = _pipelineObject.AddComponent<TextPipeline>();
-            pipeline.processTextOnEnable = false;
-
-            var sortSinks = typeof(TextPipeline).GetMethod("SortSinks",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-            var thrown = Assert.Throws<TargetInvocationException>(() =>
-                sortSinks.Invoke(pipeline, new object[] { new ITextSinkBase[] { new AuditSink() } }));
-
-            Assert.That(thrown.InnerException, Is.TypeOf<InvalidOperationException>());
-            Assert.That(thrown.InnerException.Message, Does.Contain(typeof(AuditSink).FullName));
-            Assert.That(thrown.InnerException.Message, Does.Contain("Sink Sequence"));
+            var document = MarkupTestLayout.Bind("<audit>A</audit>");
+            using var plan = ExecutionPlanBuilder.Build(document);
+            Assert.That(plan[ExecutionMode.Persistence].Single().Sink, Is.TypeOf<AuditSink>());
         }
 
-        private void ConfigureSinkSequence(params Type[] sinkTypes)
+        private void ConfigureSettings()
         {
             _testSettings = ScriptableObject.CreateInstance<TextPipelineSettings>();
-            var names = (List<string>)typeof(TextPipelineSettings)
-                .GetField("sinkSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(_testSettings);
-            names.AddRange(sinkTypes.Select(type => type.AssemblyQualifiedName));
             SetSettingsInstance(_testSettings);
         }
 

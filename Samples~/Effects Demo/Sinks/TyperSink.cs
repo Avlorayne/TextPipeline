@@ -1,59 +1,52 @@
-using System.Collections;
 using TextPipeline.Postprocess;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>打字机效果 Sink：通过 <c>maxVisibleCharacters</c> 逐字显现，并支持 <c>pause</c> 协程单标记。</summary>
     [Markup("typer")]
-    public sealed class TyperSink : ITextSinkCoroutine
+    public sealed class TyperSink : TextSink
     {
         [MarkupProperty("speed", MarkupDataType.Float)]
         public float Speed { get; set; } = 18f;
 
-        public ITextPipeline TextPipeline { get; set; }
+        private float _continueAt;
+        private float _pause;
+        private int _visible;
 
         [MarkupMethod("pause")]
-        public IEnumerator Pause([MarkupParam("seconds", MarkupDataType.Float)] float seconds)
+        public void Pause([MarkupParam("seconds", MarkupDataType.Float)] float seconds)
         {
-            var duration = Mathf.Max(0f, seconds);
-            DemoTrace.Record($"typer pause {duration:0.##}s");
-            if (duration > 0f)
-                yield return new WaitForSeconds(duration);
+            _pause = Mathf.Max(0f, seconds);
+            DemoTrace.Record($"typer pause {_pause:0.##}s");
         }
 
-        public IEnumerator PostProcess(TextSegment[] segments)
+        public override void Execute(MethodSegment segment, ExecutionContext context)
         {
-            var text = TextPipeline?.textMesh;
-            if (text == null) yield break;
-
-            // 空段守卫：scope=0 历史实例在新文本不含 typer 时仍会被调度，避免重置 maxVisibleCharacters。
-            if (segments == null || segments.Length == 0)
-            {
-                text.maxVisibleCharacters = int.MaxValue;
-                yield break;
-            }
-
-            text.maxVisibleCharacters = 0;
-            try
-            {
-                foreach (var segment in segments)
-                    yield return segment.DoEffect(this, Reveal);
-                text.maxVisibleCharacters = int.MaxValue;
-            }
-            finally
-            {
-                if (TextPipeline?.textMesh != null)
-                    TextPipeline.textMesh.maxVisibleCharacters = int.MaxValue;
-            }
+            if (!DemoSegments.Ready(segment, context)) return;
+            if (segment.TryInvoke()) _continueAt = context.ElapsedTime + _pause;
+            if (context.ElapsedTime >= _continueAt) context.TryComplete(segment);
         }
 
-        private IEnumerator Reveal(TextInfoRange range)
+        public override void Execute(TextSegment segment, ExecutionContext context)
         {
-            for (var i = 0; i < range.CharacterCount; i++)
+            if (!DemoSegments.Ready(segment, context))
             {
-                TextPipeline.textMesh.maxVisibleCharacters++;
-                yield return new WaitForSeconds(1f / Mathf.Max(1f, Speed));
+                DemoSegments.HideAfter(segment, 0);
+                return;
+            }
+
+            float interval = 1f / Mathf.Max(1f, (float)segment.Config["speed"]);
+            while (_visible < segment.CharacterCount && context.ElapsedTime >= _continueAt)
+            {
+                ++_visible;
+                _continueAt += interval;
+            }
+            if (_visible < segment.CharacterCount)
+                DemoSegments.HideAfter(segment, _visible);
+            else
+            {
+                _visible = 0;
+                context.TryComplete(segment);
             }
         }
     }

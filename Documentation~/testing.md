@@ -7,7 +7,7 @@
 | 程序集 | `.asmdef` 路径 | 编译条件 | 用途 |
 | --- | --- | --- | --- |
 | `TextPipeline.Editor.Tests` | `Tests/Editor/TextPipeline.Editor.Tests.asmdef` | 仅 Editor 且定义 `UNITY_INCLUDE_TESTS` | 解析、建树、注册、调度、设置烘焙、`TextPipelineUGUI`、消费方契约与性能基准 |
-| `TextPipeline.Runtime.Tests` | `Tests/Runtime/TextPipeline.Runtime.Tests.asmdef` | 全平台（`TestAssemblies`）且定义 `UNITY_INCLUDE_TESTS` | 宿主协程生命周期、替换文本与禁用取消验证 |
+| TextPipeline.Runtime.Tests | `Tests/Runtime/TextPipeline.Runtime.Tests.asmdef` | UNITY_INCLUDE_TESTS | 两种宿主、生命周期、正式绑定、样例和性能 |
 
 ## 2. 全量测试文件覆盖矩阵
 
@@ -21,12 +21,13 @@
 | [TextInfoMarkupParserTests.cs](../Tests/Editor/TextInfoMarkupParserTests.cs) | TMP 原文映射、指纹、独立绑定和范围写回 |
 | [MarkupRegistryTests.cs](../Tests/Editor/MarkupRegistryTests.cs) | 模板类元数据注册、`Get`/`Set`/`Invoke` 缓存委托、重复注册替换整表 |
 | [MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs) | `[Category("Performance")]`：装箱对比、属性 Get/Set、位置与命名 Invoke、注册表重建耗时与 `GC.Alloc`（详见 [benchmarks.md](benchmarks.md)） |
-| [InstanceTreeBuilderTests.cs](../Tests/Editor/InstanceTreeBuilderTests.cs) | 同 `(markup, scope)` 复用、不同 `scope` 隔离、`InstanceTree.GetSignPost` 向上聚合 |
-| [TextSegmentSchedulingTests.cs](../Tests/Editor/TextSegmentSchedulingTests.cs) | `DoEffect` 串行排空与手工 `MoveNext()` 交错并行推进、跨段属性无泄漏与完成后恢复 |
-| [TextPipelineUsageTests.cs](../Tests/Editor/TextPipelineUsageTests.cs) | 作用域复用与嵌套恢复、公开入口 `SetOriginalText`、TMP 富文本保留、预处理顺序、`OnEnable`+`Start` 只处理一次、缺失 `Sink Sequence` 抛 `InvalidOperationException` |
+| ExecutionPlanBuilderTests | DFS 路由、BFS 顺序、方法位置、配置及实例隔离 |
+| TextSegmentSchedulingTests、ExecutionStageTests、ExecutorTests | 业务推进、完成、重入与中断 |
+| TextPipelineUsageTests、TextRenderStateTests | 宿主、基线固化、TMP 网格提交 |
 | [TextPipelineConsumerContractTests.cs](../Tests/Editor/TextPipelineConsumerContractTests.cs) | 模拟包外业务消费方：转义字符串属性、默认方法参数、pre/post 开关、`Refresh` 重跑 Source 链、`OnEnable` 重建序列化母本 |
 | [TextPipelineSettingsBakeTests.cs](../Tests/Editor/TextPipelineSettingsBakeTests.cs) | 烘焙顺序与 GUID 保留、缓存失效、`IPreprocessBuildWithReport`、唯一旧资产首次迁移、Undo/Redo 持久化、重复同名 Resources 阻断抛 `BuildFailedException` |
-| [TextPipelineUGUITests.cs](../Tests/Editor/TextPipelineUGUITests.cs) | `TMP_Text` 引用赋值、`m_inputSource` 与 dirty 状态保留、未激活/禁用挂起与最新请求合并、重复赋值复用默认实例、重入延迟至 `LateUpdate`、`null` 清空与 `OnOriginalTextChange`、Inspector 绑定 `originalText` 与 Undo 预览恢复 |
+| [TextPipelineUGUITests.cs](../Tests/Editor/TextPipelineUGUITests.cs) | `TMP_Text` 引用赋值、输入状态、未激活时合并请求、刷新重建实例、重入延迟至 `LateUpdate`、空输入、通知与 Inspector Undo |
+| [ExecutorPerformanceTests.cs](../Tests/Editor/ExecutorPerformanceTests.cs) | 64 段合成布局，分别记录计划装配、稳定帧、退场和中断的 CPU 耗时与 GC.Alloc 分配次数 |
 
 ### Runtime / PlayMode 测试（`Tests/Runtime/`）
 
@@ -34,7 +35,7 @@
 
 | 测试文件 | 覆盖范围与核心断言 |
 | --- | --- |
-| [TextPipelineLifecycleTests.cs](../Tests/Runtime/TextPipelineLifecycleTests.cs) | 同时验证 `TextPipeline` 与 `TextPipelineUGUI`：替换文本取消旧协程、禁用或 `StopEffects()` 停止协程（`TextPipelineUGUI.StopEffects()` 保持文字可见）、`Refresh()` 重启新协程 |
+| TextPipelineLifecycleTests、SegmentHostTests、EffectsDemoTests | 换文、禁用、退场、方法及样例效果。样例测试需要导入 Effects Demo |
 
 ## 3. 解析与绑定测试
 

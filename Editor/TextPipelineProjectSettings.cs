@@ -9,7 +9,6 @@ namespace TextPipeline.Editor
     {
         public const string SettingsPath = "ProjectSettings/TextPipelineSettings.asset";
 
-        [SerializeField] private List<string> sinkSequenceTypeNames = new();
         [SerializeField] private List<string> sourceSequenceTypeNames = new();
         [SerializeField, HideInInspector] private bool initialized;
 
@@ -54,7 +53,7 @@ namespace TextPipeline.Editor
 
         private static void CopySequences(SerializedObject source, SerializedObject destination)
         {
-            foreach (var field in new[] { "sinkSequenceTypeNames", "sourceSequenceTypeNames" })
+            foreach (var field in new[] { "sourceSequenceTypeNames" })
             {
                 var from = source.FindProperty(field);
                 var to = destination.FindProperty(field);

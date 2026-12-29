@@ -37,16 +37,18 @@ namespace TextPipeline.Postprocess
     {
         public string Markup { get; }
         public string ScopeText { get; }
+        public string ModeText { get; }
         public IReadOnlyList<NamedValue> Properties { get; }
         public IReadOnlyList<Node> Children { get; private set; }
         public InputSpan OpeningSpan { get; }
         public InputSpan? ClosingSpan { get; private set; }
 
         internal BlockNode(int id, BlockNode parent, InputSpan opening, string markup, string scope,
-            NamedValue[] properties) : base(id, parent, default)
+            NamedValue[] properties, string mode = null) : base(id, parent, default)
         {
             Markup = markup;
             ScopeText = scope;
+            ModeText = mode;
             OpeningSpan = opening;
             Properties = Array.AsReadOnly(properties);
         }
@@ -71,14 +73,16 @@ namespace TextPipeline.Postprocess
         public string Markup { get; }
         public string MethodName { get; }
         public string ScopeText { get; }
+        public string ModeText { get; }
         public ParsedParameters Parameters { get; }
 
         internal SingleMarkerNode(int id, BlockNode parent, InputSpan span, string markup, string method,
-            string scope, ParsedParameters parameters) : base(id, parent, span)
+            string scope, ParsedParameters parameters, string mode = null) : base(id, parent, span)
         {
             Markup = markup;
             MethodName = method;
             ScopeText = scope;
+            ModeText = mode;
             Parameters = parameters;
         }
     }

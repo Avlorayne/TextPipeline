@@ -9,7 +9,7 @@ namespace TextPipeline.Editor.Tests
     public sealed class SemanticAnalyzerTests
     {
         [Markup("wave")]
-        private sealed class WaveSink : ITextSinkBase
+        private sealed class WaveSink : TextSink
         {
             [MarkupProperty("speed", MarkupDataType.Float)]
             public float Speed { get; set; }
@@ -17,7 +17,6 @@ namespace TextPipeline.Editor.Tests
             [MarkupProperty("label", MarkupDataType.String)]
             public string Label { get; set; }
 
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupMethod("pause")]
             public void Pause([MarkupParam("duration", MarkupDataType.Float)] float duration)
@@ -36,13 +35,12 @@ namespace TextPipeline.Editor.Tests
         }
 
         [Markup("echo")]
-        private sealed class EchoSink : ITextSinkBase
+        private sealed class EchoSink : TextSink
         {
-            public ITextPipeline TextPipeline { get; set; }
         }
 
         [Markup("required")]
-        private sealed class RequiredSink : ITextSink
+        private sealed class RequiredSink : TextSink
         {
             [MarkupProperty("title", MarkupDataType.String, false)]
             public string Title { get; set; }
@@ -50,14 +48,13 @@ namespace TextPipeline.Editor.Tests
             [MarkupProperty("count", MarkupDataType.Int)]
             public int Count { get; set; }
 
-            public ITextPipeline TextPipeline { get; set; }
 
             public readonly List<int> ObservedCounts = new();
 
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
-                foreach (var segment in segments)
-                    segment.DoEffect(this, _ => ObservedCounts.Add(Count));
+                ObservedCounts.Add((int)segment.Config["count"]);
+                context.TryComplete(segment);
             }
 
             [MarkupMethod("set")]
@@ -95,9 +92,10 @@ namespace TextPipeline.Editor.Tests
         private static RequiredSink Execute(SemanticModel model)
         {
             var document = Bind(model.Tree.Input);
-            var tree = new InstanceTreeBuilder().Build(document);
-            var sink = tree.Sinks.OfType<RequiredSink>().Single();
-            PostProcessorExecute.Execute(sink, tree);
+            using var plan = ExecutionPlanBuilder.Build(document);
+            var units = plan[ExecutionMode.Persistence];
+            var sink = units.Select(unit => unit.Sink).OfType<RequiredSink>().Distinct().Single();
+            new ExecutionStage(ExecutionMode.Persistence, units).Tick(0f);
             return sink;
         }
 
@@ -169,7 +167,7 @@ namespace TextPipeline.Editor.Tests
                 "<required : title = \"inner\", count = 3>b</required>c</required>");
             Assert.That(model.Diagnostics, Is.Empty);
             var sink = Execute(model);
-            Assert.That(sink.ObservedCounts, Is.EqualTo(new[] { 2, 3, 2 }));
+            Assert.That(sink.ObservedCounts, Is.EqualTo(new[] { 2, 2, 3 }));
             Assert.That(sink.Count, Is.Zero);
         }
 

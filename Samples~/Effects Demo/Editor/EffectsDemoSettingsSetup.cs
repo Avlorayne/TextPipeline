@@ -6,25 +6,12 @@ using UnityEngine;
 namespace TextPipeline.Samples.Editor
 {
     /// <summary>
-    /// 在示例导入后及进入 Play 模式前，自动向 Project Settings 补齐演示所需的 9 个 Sink 与 2 个 Source。
+    /// 在示例导入后及进入 Play 模式前，自动向 Project Settings 补齐演示所需的 两个 Source。
     /// 仅追加缺失类型，不会覆盖或清空用户已有的配置顺序。
     /// </summary>
     [InitializeOnLoad]
     public static class EffectsDemoSettingsSetup
     {
-        // HighlightSink 为同步 ITextSink，排在最前以确保 RainbowSink 快照到已着色的基准颜色。
-        private static readonly Type[] DemoSinkTypes =
-        {
-            typeof(HighlightSink),
-            typeof(TyperSink),
-            typeof(WaveSink),
-            typeof(ShakeSink),
-            typeof(RainbowSink),
-            typeof(LifetimeSink),
-            typeof(AuditSink),
-            typeof(SerialRevealSink),
-            typeof(ParallelRevealSink)
-        };
 
         static EffectsDemoSettingsSetup()
         {
@@ -62,14 +49,6 @@ namespace TextPipeline.Samples.Editor
             var serialized = new SerializedObject(settings);
             var changed = false;
 
-            var sinks = serialized.FindProperty("sinkSequenceTypeNames");
-            foreach (var sinkType in DemoSinkTypes)
-            {
-                if (FindType(sinks, sinkType) >= 0) continue;
-                var insertAt = sinkType == typeof(HighlightSink) ? 0 : sinks.arraySize;
-                InsertType(sinks, insertAt, sinkType);
-                changed = true;
-            }
 
             var sources = serialized.FindProperty("sourceSequenceTypeNames");
             var varsIndex = FindType(sources, typeof(DemoVariablesSource));

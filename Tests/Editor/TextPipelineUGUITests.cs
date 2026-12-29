@@ -12,27 +12,23 @@ namespace TextPipeline.Editor.Tests
     public sealed class TextPipelineUGUITests
     {
         [Markup("ugi")]
-        public sealed class ProbeSink : ITextSink
+        public sealed class ProbeSink : TextSink
         {
             public static readonly List<(ProbeSink sink, string label, string text)> Runs = new();
-            public static Action<ITextPipeline> OnRun;
+            public static Action OnRun;
 
             [MarkupProperty("label", MarkupDataType.String)]
             public string Label { get; set; } = "default";
 
-            public ITextPipeline TextPipeline { get; set; }
 
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
-                foreach (var segment in segments)
-                    segment.DoEffect(this, range =>
-                    {
-                        var characters = new List<char>();
-                        foreach (var character in range)
-                            characters.Add(character.character);
-                        Runs.Add((this, Label, new string(characters.ToArray())));
-                    });
-                OnRun?.Invoke(TextPipeline);
+                var characters = new char[segment.CharacterCount];
+                int index = 0;
+                foreach (ref var glyph in segment) characters[index++] = glyph.character;
+                Runs.Add((this, (string)segment.Config["label"], new string(characters)));
+                OnRun?.Invoke();
+                context.TryComplete(segment);
             }
         }
 
@@ -61,9 +57,6 @@ namespace TextPipeline.Editor.Tests
         {
             _previousSettings = (TextPipelineSettings)SettingsField.GetValue(null);
             _settings = ScriptableObject.CreateInstance<TextPipelineSettings>();
-            ((List<string>)typeof(TextPipelineSettings)
-                .GetField("sinkSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(_settings)).Add(typeof(ProbeSink).AssemblyQualifiedName);
             ((List<string>)typeof(TextPipelineSettings)
                 .GetField("sourceSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic)
                 .GetValue(_settings)).Add(typeof(PrefixSource).AssemblyQualifiedName);
@@ -94,7 +87,6 @@ namespace TextPipeline.Editor.Tests
             Assert.That(label.text, Is.EqualTo("<b>A</b>"));
             Assert.That(label.textInfo.characterCount, Is.EqualTo(1));
             Assert.That(ProbeSink.Runs.Select(run => (run.label, run.text)), Is.EqualTo(new[] { ("rich", "A") }));
-            Assert.That(ProbeSink.Runs[0].sink.TextPipeline, Is.SameAs(pipeline));
             Assert.That(_object.GetComponent<TextPipeline>(), Is.Null);
             Assert.That(_object.GetComponents<TMP_Text>(), Has.Length.EqualTo(1));
         }
@@ -123,7 +115,7 @@ namespace TextPipeline.Editor.Tests
         }
 
         [Test]
-        public void Setter_RepeatedInput_ReusesDefaultScopeAndRebuildsEffects()
+        public void Setter_RepeatedInput_RebuildsDefaultScopeAndEffects()
         {
             var pipeline = CreatePipeline();
             pipeline.text = "<ugi : label = \"first\">A</ugi>";
@@ -131,7 +123,8 @@ namespace TextPipeline.Editor.Tests
             pipeline.text = "<ugi : label = \"second\">A</ugi>";
             pipeline.text = "<ugi : label = \"second\">A</ugi>";
             Assert.That(ProbeSink.Runs.Select(run => run.label), Is.EqualTo(new[] { "first", "second", "second" }));
-            Assert.That(ProbeSink.Runs.All(run => ReferenceEquals(run.sink, sink)), Is.True);
+            Assert.That(ProbeSink.Runs[1].sink, Is.Not.SameAs(sink));
+            Assert.That(ProbeSink.Runs[2].sink, Is.Not.SameAs(ProbeSink.Runs[1].sink));
         }
 
         [Test]
@@ -168,10 +161,10 @@ namespace TextPipeline.Editor.Tests
         public void ReentrantSinkInput_IsDeferredWithoutOverwritingTheCurrentParse()
         {
             var pipeline = CreatePipeline();
-            ProbeSink.OnRun = host =>
+            ProbeSink.OnRun = () =>
             {
                 ProbeSink.OnRun = null;
-                host.textMesh.text = "<ugi>B</ugi>";
+                pipeline.text = "<ugi>B</ugi>";
             };
             pipeline.text = "<ugi>A</ugi>";
             Assert.That(ProbeSink.Runs.Select(run => run.text), Is.EqualTo(new[] { "A" }));

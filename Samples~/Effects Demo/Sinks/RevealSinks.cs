@@ -1,117 +1,87 @@
-using System;
-using System.Collections;
+using System.Collections.Generic;
 using TextPipeline.Postprocess;
-using TMPro;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>串行段调度示例：段 A 完整结束后才开始推进段 B。</summary>
+    internal static class DemoSegments
+    {
+        internal static bool Ready(IExecutionUnit unit, ExecutionContext context)
+        {
+            foreach (var other in context.Segments)
+                if (other.Sink == unit.Sink && other.SourceOrder < unit.SourceOrder && context.IsPending(other))
+                    return false;
+            return true;
+        }
+
+        internal static void HideAfter(TextSegment segment, int visible)
+        {
+            int i = 0;
+            foreach (ref var glyph in segment)
+            {
+                if (i++ < visible || !glyph.isVisible) continue;
+                var colors = segment.TextInfo.meshInfo[glyph.materialReferenceIndex].colors32;
+                for (int j = 0; j < 4; ++j) colors[glyph.vertexIndex + j].a = 0;
+            }
+        }
+
+        internal static void Tint(TextSegment segment, Color target, float strength)
+        {
+            foreach (ref var glyph in segment)
+            {
+                if (!glyph.isVisible) continue;
+                var colors = segment.TextInfo.meshInfo[glyph.materialReferenceIndex].colors32;
+                for (int j = 0; j < 4; ++j)
+                {
+                    ref var current = ref colors[glyph.vertexIndex + j];
+                    byte alpha = current.a;
+                    current = Color.Lerp(current, target, strength);
+                    current.a = alpha;
+                }
+            }
+        }
+    }
+
     [Markup("serial")]
-    public sealed class SerialRevealSink : ITextSinkCoroutine
-    {
-        [MarkupProperty("label", MarkupDataType.String)]
-        public string Label { get; set; } = "segment";
+    public sealed class SerialRevealSink : RevealSink { }
 
-        [MarkupProperty("frames", MarkupDataType.Int)]
-        public int Frames { get; set; } = 30;
-
-        public ITextPipeline TextPipeline { get; set; }
-
-        public IEnumerator PostProcess(TextSegment[] segments)
-        {
-            if (segments == null || segments.Length == 0) yield break;
-
-            foreach (var segment in segments)
-                yield return segment.DoEffect(this,
-                    range => RevealAnimation.Run(TextPipeline, range, "serial", Label, Frames));
-        }
-    }
-
-    /// <summary>并行段调度示例：手动驱动各段 <see cref="IEnumerator.MoveNext"/> 交错推进。</summary>
     [Markup("parallel")]
-    public sealed class ParallelRevealSink : ITextSinkCoroutine
+    public sealed class ParallelRevealSink : RevealSink { }
+
+    public abstract class RevealSink : TextSink
     {
         [MarkupProperty("label", MarkupDataType.String)]
         public string Label { get; set; } = "segment";
-
         [MarkupProperty("frames", MarkupDataType.Int)]
         public int Frames { get; set; } = 30;
 
-        public ITextPipeline TextPipeline { get; set; }
+        private readonly Dictionary<TextSegment, int> _ages = new();
 
-        public IEnumerator PostProcess(TextSegment[] segments)
+        public override void Execute(TextSegment segment, ExecutionContext context)
         {
-            if (segments == null || segments.Length == 0) yield break;
-
-            var text = TextPipeline?.textMesh;
-            if (!MeshSnapshotHelper.HasValidCharacters(text)) yield break;
-
-            var runs = new IEnumerator[segments.Length];
-            for (var i = 0; i < segments.Length; i++)
-                runs[i] = segments[i].DoEffect(this, Reveal);
-
-            try
+            bool serial = this is SerialRevealSink;
+            if (serial && !DemoSegments.Ready(segment, context))
             {
-                var active = runs.Length;
-                while (active > 0)
-                {
-                    for (var i = 0; i < runs.Length; i++)
-                    {
-                        if (runs[i] == null) continue;
-                        if (runs[i].MoveNext()) continue;
-                        (runs[i] as IDisposable)?.Dispose();
-                        runs[i] = null;
-                        active--;
-                    }
-
-                    text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
-                    if (active > 0)
-                        yield return null;
-                }
-            }
-            finally
-            {
-                for (var i = 0; i < runs.Length; i++)
-                {
-                    (runs[i] as IDisposable)?.Dispose();
-                    runs[i] = null;
-                }
-            }
-        }
-
-        private IEnumerator Reveal(TextInfoRange range)
-        {
-            return RevealAnimation.Run(TextPipeline, range, "parallel", Label, Frames);
-        }
-    }
-
-    internal static class RevealAnimation
-    {
-        public static IEnumerator Run(ITextPipeline pipeline, TextInfoRange range,
-            string mode, string label, int frames)
-        {
-            var text = pipeline?.textMesh;
-            if (!MeshSnapshotHelper.HasValidCharacters(text)) yield break;
-
-            var waitFrames = Mathf.Max(1, frames);
-            var textInfo = text.textInfo;
-            DemoTrace.Record($"{mode} {label} begin ({waitFrames} frames/char)");
-
-            for (var i = 0; i < range.CharacterCount; i++)
-                MeshSnapshotHelper.SetCharacterAlpha(textInfo, range.CharacterAt(i), 0);
-            text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
-            yield return null;
-
-            for (var i = 0; i < range.CharacterCount; i++)
-            {
-                for (var frame = 0; frame < waitFrames; frame++)
-                    yield return null;
-                MeshSnapshotHelper.SetCharacterAlpha(textInfo, range.CharacterAt(i), 255);
-                text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
+                DemoSegments.HideAfter(segment, 0);
+                return;
             }
 
+            int frames = Mathf.Max(1, (int)segment.Config["frames"]);
+            string label = (string)segment.Config["label"];
+            string mode = serial ? "serial" : "parallel";
+            if (!_ages.TryGetValue(segment, out int age))
+                DemoTrace.Record($"{mode} {label} begin ({frames} frames/char)");
+            int visible = age / frames;
+            if (visible < segment.CharacterCount)
+            {
+                DemoSegments.HideAfter(segment, visible);
+                _ages[segment] = age + 1;
+                return;
+            }
+
+            _ages.Remove(segment);
             DemoTrace.Record($"{mode} {label} end");
+            context.TryComplete(segment);
         }
     }
 }

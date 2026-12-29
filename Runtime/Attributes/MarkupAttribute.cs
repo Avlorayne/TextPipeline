@@ -3,7 +3,7 @@ using System;
 namespace TextPipeline
 {
     /// <summary>
-    /// 为 <see cref="ITextSinkBase"/> 声明其在文本语法中的标签名。
+    /// 为 <see cref="ITextSink"/> 声明其在文本语法中的标签名。
     /// 例如 <c>[Markup("wave")]</c> 对应 <c>&lt;wave&gt;...&lt;/wave&gt;</c>。
     /// </summary>
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]

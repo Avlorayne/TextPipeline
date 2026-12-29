@@ -209,6 +209,7 @@ namespace TextPipeline.Postprocess
     {
         private readonly TMP_TextInfo layout;
         private readonly int retained;
+        internal TMP_TextInfo Layout => layout;
         public SemanticModel Model { get; }
         public RootNode Root => Model.Tree.Root;
 

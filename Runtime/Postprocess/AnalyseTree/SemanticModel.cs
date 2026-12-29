@@ -25,12 +25,14 @@ namespace TextPipeline.Postprocess
     {
         public Type SinkType { get; }
         public int ScopeNum { get; }
+        public ExecutionMode Mode { get; }
         public IReadOnlyList<KeyValuePair<string, object>> Values { get; }
 
-        internal MarkupBinding(Type sinkType, int scope, KeyValuePair<string, object>[] values)
+        internal MarkupBinding(Type sinkType, int scope, ExecutionMode mode, KeyValuePair<string, object>[] values)
         {
             SinkType = sinkType;
             ScopeNum = scope;
+            Mode = mode;
             Values = Array.AsReadOnly(values);
         }
     }
@@ -43,6 +45,7 @@ namespace TextPipeline.Postprocess
         public IReadOnlyList<InputSpan> RemovedSpans { get; }
         public IReadOnlyList<MarkupParseDiagnostic> Diagnostics { get; }
         public int CharacterCount => spans[0].CharacterCount;
+        internal bool HasBindings { get; }
 
         internal SemanticModel(SyntaxTree tree, MarkupBinding[] bindings, List<InputSpan> removed,
             List<MarkupParseDiagnostic> diagnostics)
@@ -71,7 +74,10 @@ namespace TextPipeline.Postprocess
 
             spans = new FormalSpan[tree.Nodes.Count];
             foreach (var node in tree.Nodes)
+            {
                 spans[node.NodeId] = new FormalSpan(Project(node.InputSpan.StartIndex), Project(node.InputSpan.EndIndex));
+                if (bindings[node.NodeId] != null) HasBindings = true;
+            }
         }
 
         public MarkupBinding GetBinding(Node node) => bindings[Tree.IdOf(node)];

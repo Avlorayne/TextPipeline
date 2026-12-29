@@ -1,85 +1,80 @@
 using System;
-using System.Linq;
+using Cysharp.Threading.Tasks;
 using TextPipeline.Postprocess;
-using TMPro;
 using Unity.Profiling;
+using UnityEngine;
 
 namespace TextPipeline
 {
-    /// <summary>两种宿主共用的解析、实例生命周期和效果执行流程。</summary>
-    internal sealed class TextPipelinePostprocessor
+    /// <summary>Both hosts defer all layout writes until their own executor grants access.</summary>
+    internal sealed class TextPipelinePostprocessor : IDisposable
     {
         internal static readonly ProfilerMarker Preprocess = new("TextPipeline.Preprocess");
         private static readonly ProfilerMarker AuthoringLayout = new("TextPipeline.TMP.Authoring");
         private static readonly ProfilerMarker FormalLayout = new("TextPipeline.TMP.Formal");
         private static readonly ProfilerMarker Bind = new("TextPipeline.Bind");
         private static readonly ProfilerMarker Build = new("TextPipeline.Build");
-        private static readonly ProfilerMarker PrepareSinks = new("TextPipeline.PrepareSinks");
-        private static readonly ProfilerMarker Execute = new("TextPipeline.Execute");
-        private static readonly ProfilerMarker Upload = new("TextPipeline.UpdateVertexData");
 
-        private readonly InstanceTreeBuilder _instanceTreeBuilder = new();
+        private readonly Executor _executor = new();
+        private long _request;
 
-        public void Process(ITextPipeline host, string authoringText, Action<string> setTextAndUpdate)
+        public void Process(ITextPipeline host, string authoringText, Action<string> setTextAndUpdate,
+            bool withPostProcessing)
         {
-            var label = host as TextPipelineUGUI;
-            bool lightweight = label != null && label.CanParseAuthoring;
-            MarkupParsePlan plan;
-            if (lightweight)
+            long request = ++_request;
+            var owner = (MonoBehaviour)host;
+            bool preview = !Application.IsPlaying(owner) || !owner.isActiveAndEnabled;
+            var task = _executor.RunAsync(Write, singleFrame: preview);
+            // Preserve synchronous layout errors for the setter. Later failures go to UniTask.
+            if (task.Status == UniTaskStatus.Pending) task.Forget();
+            else task.GetAwaiter().GetResult();
+
+            ExecutionPlan Write()
             {
-                int count;
-                using (AuthoringLayout.Auto())
-                    count = label.ParseAuthoring(authoringText);
-                plan = TextInfoMarkupParser.Analyse(authoringText, label.textInfo.characterInfo, count);
-            }
-            else
-            {
-                using (AuthoringLayout.Auto())
+                if (request != _request) return null;
+                if (!withPostProcessing)
+                {
                     setTextAndUpdate(authoringText);
-                plan = TextInfoMarkupParser.Analyse(authoringText, host.textMesh.textInfo);
-            }
-            using (FormalLayout.Auto())
-                setTextAndUpdate(plan.FormalisedText);
-            if (lightweight && !label.CanBindGeneratedLayout) return;
-            BoundDocument document;
-            using (Bind.Auto())
-                document = lightweight ? plan.BindGenerated(label) : plan.Bind(host.textMesh.textInfo);
+                    return null;
+                }
 
-            InstanceTree tree;
-            using (Build.Auto())
-                tree = _instanceTreeBuilder.Build(document);
-            ITextSinkBase[] sinks;
-            using (PrepareSinks.Auto())
-            {
-                sinks = SortSinks(tree.Sinks.ToArray());
-                foreach (var sink in sinks)
-                    sink.TextPipeline = host;
+                var label = host as TextPipelineUGUI;
+                bool lightweight = label != null && label.CanParseAuthoring;
+                MarkupParsePlan plan;
+                if (lightweight)
+                {
+                    int count;
+                    using (AuthoringLayout.Auto())
+                        count = label.ParseAuthoring(authoringText);
+                    plan = TextInfoMarkupParser.Analyse(authoringText, label.textInfo.characterInfo, count);
+                }
+                else
+                {
+                    using (AuthoringLayout.Auto())
+                        setTextAndUpdate(authoringText);
+                    if (request != _request) return null;
+                    plan = TextInfoMarkupParser.Analyse(authoringText, host.textMesh.textInfo);
+                }
+                using (FormalLayout.Auto())
+                    setTextAndUpdate(plan.FormalisedText);
+                if (request != _request || (lightweight && !label.CanBindGeneratedLayout)) return null;
+                BoundDocument document;
+                using (Bind.Auto())
+                    document = lightweight ? plan.BindGenerated(label) : plan.Bind(host.textMesh.textInfo);
+                if (!document.Model.HasBindings) return null;
+                using (Build.Auto())
+                    return ExecutionPlanBuilder.Build(document);
             }
-            using (Execute.Auto())
-            {
-                foreach (var sink in sinks)
-                    PostProcessorExecute.Execute(sink, tree);
-            }
-
-            using (Upload.Auto())
-                host.textMesh.UpdateVertexData(TMP_VertexDataUpdateFlags.All);
         }
 
-        internal static ITextSinkBase[] SortSinks(ITextSinkBase[] sinks)
+        internal bool Redraw() => _executor.Redraw();
+
+        internal void Interrupt(InterruptReason reason)
         {
-            if (sinks == null || sinks.Length == 0) return Array.Empty<ITextSinkBase>();
-            var sinkOrder = TextPipelineSettings.Instance.TextSinks;
-            var unconfiguredTypes = sinks
-                .Where(sink => sink == null || !sinkOrder.ContainsKey(sink.GetType()))
-                .Select(sink => sink?.GetType().FullName ?? "<null>")
-                .Distinct()
-                .ToArray();
-            if (unconfiguredTypes.Length > 0)
-                throw new InvalidOperationException(
-                    "TextPipeline 解析到了未在 TextPipelineSettings 的 Sink Sequence 中配置的 Sink 类型：" +
-                    string.Join(", ", unconfiguredTypes) +
-                    "。请在 Project Settings > Text Pipeline 中添加这些类型并设置执行顺序。");
-            return sinks.OrderBy(sink => sinkOrder[sink.GetType()]).ToArray();
+            if (reason != InterruptReason.Skip) ++_request;
+            _executor.Interrupt(reason);
         }
+
+        public void Dispose() => Interrupt(InterruptReason.Destroy);
     }
 }

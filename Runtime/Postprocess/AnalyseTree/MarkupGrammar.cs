@@ -43,6 +43,10 @@ namespace TextPipeline.Postprocess
             .Or(Span.EqualTo("false").Value(new ParsedValue(ValueKind.Boolean, "false")));
 
         private static readonly TextParser<string> NameToken = Token(Name);
+        // Lifecycle values are enum names. Tags and property names remain lowercase.
+        private static readonly TextParser<string> ModeToken = Token(Span.MatchedBy(
+            Character.Matching(char.IsLetter, "mode name").IgnoreThen(NameCharacter.IgnoreMany()))
+            .Select(s => s.ToStringValue()));
         private static readonly TextParser<ParsedValue> ValueToken = Token<ParsedValue>(ReadValue);
         private static readonly TextParser<string> IntegerToken = Token(Digits.Select(s => s.ToStringValue()));
         private static readonly TextParser<char> Colon = Token(Character.EqualTo(':'));
@@ -81,12 +85,11 @@ namespace TextPipeline.Postprocess
             from closingParenthesis in RightParenthesis
             select parameters;
 
-        private static readonly TextParser<string> ScopePart =
+        private static readonly TextParser<string> OptionName =
             from pipe in Pipe
-            from scope in Token(Span.EqualTo("scope"))
+            from name in NameToken
             from equalsSign in EqualsSign
-            from value in IntegerToken
-            select value;
+            select name;
 
         internal static readonly TextParser<char> BlockEnd = WhiteSpace.IgnoreThen(RightAngle);
 
@@ -99,6 +102,7 @@ namespace TextPipeline.Postprocess
             string method = null;
             var parameters = ParsedParameters.None;
             string scope = null;
+            string mode = null;
 
             if (StartsWith(rest, ':'))
             {
@@ -129,17 +133,23 @@ namespace TextPipeline.Postprocess
                 }
             }
 
-            if (StartsWith(rest, '|'))
+            while (StartsWith(rest, '|'))
             {
-                var parsed = ScopePart(rest);
+                var option = OptionName(rest);
+                if (!option.HasValue) return Result.CastEmpty<string, ParsedTag>(option);
+                bool isScope = option.Value == "scope";
+                // Leave unknown or repeated options at the pipe for normal syntax recovery.
+                if (isScope ? scope != null : option.Value != "mode" || mode != null) break;
+                var parsed = (isScope ? IntegerToken : ModeToken)(option.Remainder);
                 if (!parsed.HasValue) return Result.CastEmpty<string, ParsedTag>(parsed);
-                scope = parsed.Value;
+                if (isScope) scope = parsed.Value;
+                else mode = parsed.Value;
                 rest = parsed.Remainder;
             }
 
             var end = RightAngle(rest);
             if (!end.HasValue) return Result.CastEmpty<char, ParsedTag>(end);
-            return Result.Value(new ParsedTag(properties, method, parameters, scope), input, end.Remainder);
+            return Result.Value(new ParsedTag(properties, method, parameters, scope, mode), input, end.Remainder);
         }
 
         private static bool StartsWith(TextSpan input, char c) => !input.IsAtEnd && input[0] == c;
@@ -168,13 +178,16 @@ namespace TextPipeline.Postprocess
             public readonly string Method;
             public readonly ParsedParameters Parameters;
             public readonly string ScopeText;
+            public readonly string ModeText;
 
-            public ParsedTag(NamedValue[] properties, string method, ParsedParameters parameters, string scopeText)
+            public ParsedTag(NamedValue[] properties, string method, ParsedParameters parameters, string scopeText,
+                string modeText = null)
             {
                 Properties = properties;
                 Method = method;
                 Parameters = parameters;
                 ScopeText = scopeText;
+                ModeText = modeText;
             }
         }
     }

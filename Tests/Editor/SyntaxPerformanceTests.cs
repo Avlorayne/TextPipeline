@@ -18,9 +18,8 @@ namespace TextPipeline.Editor.Tests
         private object _box;
 
         [Markup("bulk")]
-        public sealed class PropertySink : ITextSinkBase
+        public sealed class PropertySink : TextSink
         {
-            public ITextPipeline TextPipeline { get; set; }
             [MarkupProperty("p0", MarkupDataType.Float)] public float P0 { get; set; }
             [MarkupProperty("p1", MarkupDataType.Float)] public float P1 { get; set; }
             [MarkupProperty("p2", MarkupDataType.Float)] public float P2 { get; set; }
@@ -151,8 +150,8 @@ namespace TextPipeline.Editor.Tests
             Assert.That(plan.Model.GetText(), Is.EqualTo(GetText(second)));
             Assert.That(plan.Model.Diagnostics.Count, Is.EqualTo(errors));
             var document = plan.Bind(second);
-            var builder = new InstanceTreeBuilder();
-            Assert.That(builder.Build(document).Sinks.Count, Is.EqualTo(sinks));
+            using (var built = ExecutionPlanBuilder.Build(document))
+                Assert.That(built[ExecutionMode.Persistence].Select(unit => unit.Sink).Distinct().Count(), Is.EqualTo(sinks));
 
             var log = new StringBuilder($"[SyntaxPerf] {label} input={stream.Length} kept={second.characterCount}");
             void Record(string stage, Action operation, int count)
@@ -165,7 +164,7 @@ namespace TextPipeline.Editor.Tests
             Record("Semantic", () => SemanticAnalyzer.Analyse(tree), iterations);
             Record("Analyse", () => TextInfoMarkupParser.Analyse(source, first), iterations);
             Record("Bind", () => plan.Bind(second), Math.Max(100, iterations));
-            Record("Build", () => builder.Build(document), Math.Max(50, iterations));
+            Record("Build", () => ExecutionPlanBuilder.Build(document).Dispose(), Math.Max(50, iterations));
             Debug.Log(log.ToString());
         }
     }

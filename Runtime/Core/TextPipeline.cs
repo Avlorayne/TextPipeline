@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using TextPipeline.Postprocess;
@@ -31,7 +30,7 @@ namespace TextPipeline
         TMP_Text ITextPipeline.textMesh => textMesh;
         private ITextSource[] _textSources;
         private readonly TextPipelinePostprocessor _postprocessor = new();
-        private readonly List<Coroutine> _sinkCoroutines = new();
+        private long _request;
 
         private string _textCache;
         public Action<string> OnOriginalTextChange;
@@ -54,11 +53,14 @@ namespace TextPipeline
 
         void OnDisable()
         {
-            CancelSinkRuns();
+            ++_request;
+            _postprocessor.Interrupt(InterruptReason.Disable);
         }
 
-        void Start()
+        void OnDestroy()
         {
+            ++_request;
+            _postprocessor.Dispose();
         }
 
         /// <summary>
@@ -89,11 +91,11 @@ namespace TextPipeline
             bool withPreProcessing = true,
             bool withPostProcessing = true)
         {
-            CancelSinkRuns();
+            long request = ++_request;
             if (_textSources == null || textMesh == null)
                 FindAllComponents();
 
-            originalText = text;
+            originalText = text ?? string.Empty;
             _textCache = originalText;
 
 #if UNITY_EDITOR
@@ -101,32 +103,27 @@ namespace TextPipeline
 #endif
 
             if (withPreProcessing && _textSources != null)
-                Preprocess(text);
+                Preprocess(request);
 
-            if (withPostProcessing)
-                Postprocess(_textCache);
-            else
-                SetTextAndUpdate(_textCache);
+            if (request == _request)
+                _postprocessor.Process(this, _textCache, SetTextAndUpdate, withPostProcessing);
 
             return _textCache;
         }
 
-        private void Preprocess(string text)
+        private void Preprocess(long request)
         {
             using var sample = TextPipelinePostprocessor.Preprocess.Auto();
             foreach (var source in _textSources)
             {
                 if (source == null) continue;
-                _textCache = source.PreProcess(_textCache);
+                var result = source.PreProcess(_textCache);
+                if (request != _request) return;
+                _textCache = result ?? string.Empty;
 #if UNITY_EDITOR
                 AddTemporaryResult(source.GetType().Name, _textCache);
 #endif
             }
-        }
-
-        private void Postprocess(string authoringText)
-        {
-            _postprocessor.Process(this, authoringText, SetTextAndUpdate);
         }
 
         private void SetTextAndUpdate(string text)
@@ -135,25 +132,9 @@ namespace TextPipeline
             textMesh.ForceMeshUpdate();
         }
         
-        internal void StartSinkCoroutine(Func<TextSegment[], IEnumerator> postProcess, TextSegment[] steps)
-        {
-            var coroutine = StartCoroutine(postProcess(steps));
-            _sinkCoroutines.Add(coroutine);
-        }
-
-        void ITextPipeline.StartSinkCoroutine(Func<TextSegment[], IEnumerator> postProcess, TextSegment[] steps)
-            => StartSinkCoroutine(postProcess, steps);
-        
-        private void CancelSinkRuns()
-        {
-            var running = _sinkCoroutines.ToArray();
-            _sinkCoroutines.Clear();
-            foreach (var coroutine in running)
-            {
-                if (coroutine != null)
-                    StopCoroutine(coroutine);
-            }
-        }
+        public void StopEffects() => _postprocessor.Interrupt(InterruptReason.Replace);
+        public void SkipEffects() => _postprocessor.Interrupt(InterruptReason.Skip);
+        public bool Redraw() => _postprocessor.Redraw();
 
         private void FindAllComponents()
         {
@@ -174,10 +155,6 @@ namespace TextPipeline
             return sources.OrderBy(t => Settings.TextSources[t.GetType()]).ToArray();
         }
 
-        private ITextSinkBase[] SortSinks(ITextSinkBase[] sinks)
-        {
-            return TextPipelinePostprocessor.SortSinks(sinks);
-        }
 
 #if UNITY_EDITOR
         void OnValidate()

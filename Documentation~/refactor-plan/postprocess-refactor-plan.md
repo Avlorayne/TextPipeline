@@ -1,10 +1,10 @@
 # TextPipeline 后处理重构：语法分析与实例构建
 
-> 本文区分现有实现和后续计划。语法分析、语义判定和正式排版绑定已完成拆分，具体接口见 [API 参考](../api-reference.md)。后续工作分别见[注册与语义绑定优化方案](registry-refactor-plan.md)和[实例构建与执行优化方案](build-execute-refactor-plan.md)。
+> 本文保留重构前的目录、问题和迁移依据。原计划中的实例树、SignPost、Sink 顺序表和协程宿主均已移除。当前接口见 [API 参考](../api-reference.md)，设计与验收见[实例构建与执行方案](build-execute-refactor-plan.md)。注册层的独立优化仍见[注册与语义绑定方案](registry-refactor-plan.md)。
 
-后处理复用一棵只读语法树。语义绑定只转换一次输入值，正式 TMP 字符通过校验后才参与实例构建。目标是每个 TMP 在本次文本内复用同键 Sink，由执行器按生命周期推进。当前仍由两个宿主管理协程。
+两种宿主共用 TextPipelinePostprocessor。正式 TMP 字符通过校验后，ExecutionPlanBuilder 将绑定文档转换为扁平计划。每个 TMP 在本次文本内复用同键 Sink。Executor 通过 UniTask 驱动各生命周期，TextRenderState 负责基线恢复、局部固化和统一提交。
 
-## 架构总览
+## 迁移前的架构与设计记录
 
 以下按 `Packages/TextPipeline/Runtime` 的现有目录展开。左列可直接对照源码，右列指向重构后的职责归属。保留单一运行时程序集 `TextPipeline.asmdef`。新目录名和类型名用于说明设计，具体命名可在实现时调整。
 

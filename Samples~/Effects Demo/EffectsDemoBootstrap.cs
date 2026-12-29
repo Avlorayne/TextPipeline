@@ -48,10 +48,10 @@ namespace TextPipeline.Samples
             "<highlight : color = \"#FF6B6B\", intensity = 0.9>hex coral</highlight>." +
             "<highlight : note(\"sync pass finished\")>";
 
-        [TextArea(2, 4), Tooltip("在 Scope & Lifetime 分页点击 Replay Scope（冻结 1.2s）：scope 0 复用实例累计 age，scope 1 重建实例归零。")]
+        [TextArea(2, 4), Tooltip("在 Scope & Lifetime 分页点击 Replay Scope（冻结 1.2s）：两组实例都重建，计时归零。")]
         public string lifetime =
-            "<lifetime : label = \"scope 0\", speed = 0.6 | scope = 0>KEEP AGE</lifetime>  " +
-            "<lifetime : label = \"scope 1\", speed = 0.6 | scope = 1>RESET AGE</lifetime>";
+            "<lifetime : label = \"scope 0\", speed = 0.6 | scope = 0>SCOPE ZERO</lifetime>  " +
+            "<lifetime : label = \"scope 1\", speed = 0.6 | scope = 1>SCOPE ONE</lifetime>";
 
         [TextArea(3, 6), Tooltip("覆盖全部 4 种属性类型、同标签嵌套恢复、scope=1、enabled=false 以及带参/无参单标记。")]
         public string audit =
@@ -68,16 +68,16 @@ namespace TextPipeline.Samples
             "<serial : label = \"A\", frames = 18>ALPHA</serial>   " +
             "<serial : label = \"B\", frames = 18>BETA</serial></audit>";
 
-        [TextArea(2, 4), Tooltip("并行段调度：手动驱动多个 IEnumerator.MoveNext() 交错推进。")]
+        [TextArea(2, 4), Tooltip("并行段调度：每轮按段独立累计进度。")]
         public string parallel =
             "<audit : label = \"parallel wrapper\", strength = 0.4>" +
             "<parallel : label = \"A\", frames = 18>ALPHA</parallel>   " +
             "<parallel : label = \"B\", frames = 18>BETA</parallel></audit>";
 
-        [TextArea(3, 5), Tooltip("在同一个 TMP 对象上叠加 highlight + typer + wave + shake + rainbow 五种互不冲突的 Sink。")]
+        [TextArea(3, 5), Tooltip("在同一个 TMP 对象上叠加 highlight + typer（Appearance 阶段）+ wave + shake + rainbow 五种 Sink。")]
         public string combo =
-            "<typer : speed = 26><highlight : color = \"gold\", intensity = 0.9><b>Quest Ready:</b></highlight> " +
-            "<typer : pause(0.3)>cross the <wave : amplitude = 5, frequency = 0.5, speed = 4>singing tide</wave>, " +
+            "<typer : speed = 26 | mode = Appearance><highlight : color = \"gold\", intensity = 0.9><b>Quest Ready:</b></highlight> " +
+            "<typer : pause(0.3) | mode = Appearance>cross the <wave : amplitude = 5, frequency = 0.5, speed = 4>singing tide</wave>, " +
             "dodge the <shake : intensity = 4>tremor</shake>, and claim the " +
             "<rainbow : speed = 0.22, spread = 0.09>prism</rainbow>!</typer>" +
             "<highlight : note(\"combo initialized\")>";

@@ -7,8 +7,8 @@ namespace TextPipeline.Postprocess
 {
     public readonly struct TextInfoRange : IEnumerable<TMP_CharacterInfo>
     {
-        private TMP_TextInfo TextInfo { get; }
-        private int StartIndex { get; }
+        internal TMP_TextInfo TextInfo { get; }
+        internal int StartIndex { get; }
         private int EndIndex { get; }
         public int CharacterCount => EndIndex - StartIndex;
 

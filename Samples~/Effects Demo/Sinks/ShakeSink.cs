@@ -1,51 +1,23 @@
-using System.Collections;
 using TextPipeline.Postprocess;
-using TMPro;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>随机抖动顶点动画 Sink：支持同标签嵌套覆盖 <c>intensity</c>，且仅恢复本段覆盖的基准顶点。</summary>
     [Markup("shake")]
-    public sealed class ShakeSink : ITextSinkCoroutine
+    public sealed class ShakeSink : TextSink
     {
         [MarkupProperty("intensity", MarkupDataType.Float)]
         public float Intensity { get; set; } = 2f;
 
-        public ITextPipeline TextPipeline { get; set; }
-        private TMP_MeshInfo[] _baseline;
-
-        public IEnumerator PostProcess(TextSegment[] segments)
+        public override void Execute(TextSegment segment, ExecutionContext context)
         {
-            if (segments == null || segments.Length == 0) yield break;
-
-            var text = TextPipeline?.textMesh;
-            if (!MeshSnapshotHelper.HasValidCharacters(text)) yield break;
-
-            _baseline = text.textInfo.CopyMeshInfoVertexData();
-            while (true)
+            float limit = Mathf.Max(0f, (float)segment.Config["intensity"]);
+            foreach (ref var glyph in segment)
             {
-                foreach (var segment in segments)
-                    segment.DoEffect(this, Apply);
-                text.UpdateVertexData(TMP_VertexDataUpdateFlags.Vertices);
-                yield return null;
-            }
-        }
-
-        private void Apply(TextInfoRange range)
-        {
-            var textInfo = TextPipeline.textMesh.textInfo;
-            MeshSnapshotHelper.RestoreSegmentVertices(textInfo, _baseline, range);
-
-            var power = Mathf.Max(0f, Intensity);
-            foreach (ref var character in range)
-            {
-                if (!character.isVisible) continue;
-                var offset = new Vector3(
-                    Random.Range(-power, power),
-                    Random.Range(-power, power),
-                    0f);
-                MeshSnapshotHelper.OffsetCharacterVertices(textInfo, character, offset);
+                if (!glyph.isVisible) continue;
+                var vertices = segment.TextInfo.meshInfo[glyph.materialReferenceIndex].vertices;
+                var offset = new Vector3(Random.Range(-limit, limit), Random.Range(-limit, limit), 0);
+                for (int j = 0; j < 4; ++j) vertices[glyph.vertexIndex + j] += offset;
             }
         }
     }

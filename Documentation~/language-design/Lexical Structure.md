@@ -55,8 +55,8 @@
 ```
 
 - 属性列表由 `:` 引导，多项以 `,` 分隔，键值之间使用 `=`。
-- `scope` 由 `|` 引导，且必须位于开始标签最后。
-- 结束标签固定为 `</type>`，不携带属性、参数或 `scope`。
+`scope` 与 `mode` 都由 `|` 引导，可用于开始标签和单标记，跟在属性或方法参数之后。每项最多一次，顺序任意。阶段名大小写敏感。
+结束标签不携带属性、方法、scope 或 mode。
 
 ### 3.2 单标记
 
@@ -86,7 +86,7 @@
 | `>` | `&>` | `能量 &> 80%` |
 | `&` | `&&` | `R&&D 终端` |
 
-> **当前实现说明（v1.1.1）**：`SyntaxParser.ParseDocument` 在正文中识别到 `&<`、`&>`、`&&` 时会跳过 `index += 2` 以抑制词法诊断，但**尚未执行反转义替换**——`FormalisedText` 与绑定的正文范围中仍保留原双字符序列（`&<`、`&>`、`&&`）。未转义的 `>` 或孤立 `&` 会记录 `Lexical` 诊断并继续保留字符。
+> **当前实现说明（v1.2.0）**：`SyntaxParser.ParseDocument` 在正文中识别到 `&<`、`&>`、`&&` 时会跳过 `index += 2` 以抑制词法诊断，但**尚未执行反转义替换**——`FormalisedText` 与绑定的正文范围中仍保留原双字符序列（`&<`、`&>`、`&&`）。未转义的 `>` 或孤立 `&` 会记录 `Lexical` 诊断并继续保留字符。
 
 除上述保留字符外，其余 Unicode 字符均可直接作为内容。
 
@@ -127,16 +127,18 @@ quoted-string        ::= '"' { string-char } '"' ;
 (* ---------- 公共片段 ---------- *)
 value                ::= quoted-string | number | "true" | "false" ;
 scope-part           ::= "|" "scope" "=" integer ;
+mode-part            ::= "|" "mode" "=" ("Appearance" | "Persistence" | "Disappearance") ;
+options              ::= scope-part [ mode-part ] | mode-part [ scope-part ] ;
 prop-list            ::= param "=" value { "," param "=" value } ;
 single-markup-params ::= value | ( param ":" value { "," param ":" value } ) ;
 
 (* ---------- 块标签 ---------- *)
-block-start          ::= "<" type [ ":" prop-list ] [ scope-part ] ">" ;
+block-start          ::= "<" type [ ":" prop-list ] [ options ] ">" ;
 block-end            ::= "<" "/" type ">" ;
 block                ::= block-start { element } block-end ;
 
 (* ---------- 单标记 ---------- *)
-single-markup        ::= "<" type ":" func [ "(" single-markup-params ")" ] [ scope-part ] ">" ;
+single-markup        ::= "<" type ":" func [ "(" single-markup-params ")" ] [ options ] ">" ;
 
 (* ---------- 内容与转义 ---------- *)
 escape               ::= "&" ( "<" | ">" | "&" ) ;

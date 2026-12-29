@@ -42,7 +42,7 @@ namespace TextPipeline.Samples
             (DemoTab.Overview, "Overview", "Tour of dual hosts, 9 demo sinks, and preprocessing."),
             (DemoTab.VisualEffects, "Visual Effects", "typer, wave, shake (nested), rainbow, and sync highlight."),
             (DemoTab.ScopeAndNesting, "Scope & Lifetime", "Compare scope = 0 vs scope = 1 instances and audit properties."),
-            (DemoTab.Scheduling, "Scheduling", "Serial segment sequencing vs manual MoveNext() interleaving."),
+            (DemoTab.Scheduling, "Scheduling", "Serial segment sequencing vs parallel progress."),
             (DemoTab.Preprocessing, "Preprocessing", "ITextSource chain order overriding reverse component attachment."),
             (DemoTab.ComboDialogue, "Combo Dialogue", "5 non-conflicting sinks composed on one TMP object."),
             (DemoTab.Playground, "Playground", "Live markup editor, host switcher, and parse diagnostics.")
@@ -69,7 +69,7 @@ namespace TextPipeline.Samples
             {
                 new PlaygroundPreset(
                     "Combo Dialogue",
-                    "Combines sync highlight, typer pause, wave, shake, and rainbow on disjoint ranges.",
+                    "Combines Persistence highlight, wave, shake, and rainbow with an Appearance typer + pause.",
                     config.combo,
                     false,
                     true),

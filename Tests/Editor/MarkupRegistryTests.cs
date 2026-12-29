@@ -7,14 +7,13 @@ namespace TextPipeline.Editor.Tests
     public sealed class MarkupRegistryTests
     {
         [Markup("type")]
-        private sealed class TextTyper : ITextSinkBase
+        private sealed class TextTyper : TextSink
         {
             [MarkupProperty("speed", MarkupDataType.Float)]
             public float Speed { get; set; } = 0.15f;
 
             public float LastDelay { get; private set; }
 
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupMethod("delay")]
             public void Delay([MarkupParam("seconds", MarkupDataType.Float, false)] float seconds)

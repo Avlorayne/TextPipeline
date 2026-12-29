@@ -14,7 +14,7 @@ namespace TextPipeline.Editor
         private static void RegisterEditorMarkups()
         {
             if (Application.isPlaying) return;
-            string runtimeAssembly = typeof(ITextSinkBase).Assembly.GetName().Name;
+            string runtimeAssembly = typeof(ITextSink).Assembly.GetName().Name;
             MarkupRegistry.RegisterMarkups(AppDomain.CurrentDomain.GetAssemblies().Where(assembly =>
                 assembly.GetName().Name == "Assembly-CSharp" || assembly.GetName().Name == runtimeAssembly));
         }

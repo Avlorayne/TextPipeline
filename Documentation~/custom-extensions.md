@@ -1,26 +1,16 @@
 # 自定义扩展开发指南
 
-本指南说明如何编写高质量的 `ITextSource` 预处理器、同步 `ITextSink`、跨帧 `ITextSinkCoroutine`，以及如何正确使用特性契约、`TextSegment.DoEffect`、`TextInfoRange` 与 TMP 网格快照。
+预处理使用 ITextSource。识别正式布局中的标记请实现 ITextSink，或从 TextSink 继承。两种宿主都支持同一套接口。先阅读[最小示例](quick-start.md)。
 
-## 1. 选择扩展接口
-
-| 接口 | 用途 | 生命周期 / 实例规则 |
-| --- | --- | --- |
-| `ITextSource` | 在解析前变换文本（变量替换、本地化、简写展开） | 通常为 `MonoBehaviour`，挂在管线宿主自身或子层级，首次扫描缓存 |
-| `ITextSink` | 一次性同步后处理（静帧着色、缩放、事件触发、日志审计） | 普通 C# 类，**无参构造**；禁止依赖 GameObject 挂载 |
-| `ITextSinkCoroutine` | 跨帧协程后处理（打字机、波浪、抖动、渐显动画） | 普通 C# 类，**无参构造**；由宿主启动协程并在重建/禁用时停止 |
-
-> 所有 Source 与 Sink 的宿主属性类型统一为 `ITextPipeline`（而不是具体的 `TextPipeline` 类），以便同时兼容 `TextPipeline` 与 `TextPipelineUGUI` 两种入口。
-
-## 2. 特性契约规则
+## 特性契约规则
 
 ### 2.1 `[Markup("name")]`
 
-标注在实现了 `ITextSinkBase` 的**非抽象、非泛型定义类**上：
+标注在实现了 `ITextSink` 的**非抽象、非泛型定义类**上：
 
 - 支持 `AllowMultiple = true`：同一个 Sink 类可以绑定多个标签别名。
 - 不同 Sink 类之间不允许重名；名称必须满足标识符规则（ASCII 小写字母开头，后续为小写字母、数字、`_` 或 `-`）。
-- 类必须具备无参构造函数（`InstanceTreeBuilder` 通过 `Activator.CreateInstance(type)` 实例化）。
+实现类需要可实例化，具体类型参与实例键。
 - 违规时 `MarkupRegistry` 会记录 `Debug.LogError` 并忽略该注册项。
 
 ### 2.2 `[MarkupProperty("name", MarkupDataType.X, allowDefault: true)]`
@@ -44,226 +34,52 @@
 
 标注在 Sink 的**实例方法**上（`public` 与非 `public` 均可被扫描），用于响应 `<tag : method(...)>` 单标记指令：
 
-- 返回类型仅允许 `void` 或可赋值给 `IEnumerator` 的类型。
+- 标记方法必须返回 `void`。等待进度由方法段的 Execute 管理。
 - 禁止泛型方法，禁止 `out` 或 `ref` 参数。
 - `[MarkupParam]` 参数名在方法内唯一、符合标识符规则，且 `MarkupDataType` 与 C# 参数类型严格一致。
 - **未标注 `[MarkupParam]` 的 C# 参数**：允许存在（会接收其 C# 默认参数值或 `default(T)`），但不可在标记文本中传参。
 - **单值形式 `<tag : method(val)>` 生效条件**：方法总参数数**必须恰好为 1** 且该唯一参数标注了 `[MarkupParam]`（`MarkupRegistry.GetSingleParameterName` 规则）。
 - 具名调用未传入的标注参数取 C# 默认值（无默认值时取类型默认值）。
 
-## 3. 理解 `TextSegment.DoEffect` 与调度机制
+## 正文、方法与跨帧状态
 
-在 `PostProcess(TextSegment[] segments)` 中，每个 `TextSegment` 保存了：
+每个正文段携带只读 Config，值来自本次绑定和实例默认值。效果遍历 `foreach (ref var glyph in segment)`，按字符对应的材质和顶点索引操作 `segment.TextInfo.meshInfo`。不要在 Sink 中调用 ForceMeshUpdate 或自行上传网格。
 
-- `_properties`：该段所处的完整有效属性字典快照（已按外层继承与当前块覆盖计算完毕）。
-- `_range`（正文段）**或** `_method` + `_arguments`（单标记段）。
+- 对一次性效果，显式调用 `context.Freeze(segment, TextChannels.Colors32)` 等保存选定通道，再调用 `context.TryComplete(segment)`。不固化的修改只保留到下一轮恢复。
+- 对持续动画，每轮根据 `context.ElapsedTime` 计算当前帧。不要在每次进入同一实例时重复累加 DeltaTime。每段需要独立进度时可用 TextSegment 作字典键。
+- 对串行效果，检查 `context.Segments` 中是否有同 Sink、SourceOrder 更小且 IsPending 的单元。并行效果可分别计时。执行器的 BFS 顺序不代表业务进度。
+- 对方法标记，在进度到达时调用 `segment.TryInvoke()`。该调用至多生效一次。等待条件满足后再登记方法段完成。标记方法返回 void。
 
-> **重要警告**：`TextSegment.DoEffect` 协程重载上的 `CoroutineType coroutineType = CoroutineType.Serial` 参数在 **1.1.1 版本中未被实现读取**。传 `CoroutineType.Parallel` **不会**让多段并行执行！串行还是交错并行完全取决于你自己在 `PostProcess` 中如何驱动返回的 `IEnumerator`。
-
-### 3.1 同步 Sink：`ITextSink`
-
-同步调用会在 `try/finally` 内自动完成「保存当前属性 → 注入该段属性 → 执行正文或单标记 → 恢复原属性」：
+下面的例子使用共享时钟等待。正文和方法的先后约束可参考 [TyperSink](../Samples~/Effects%20Demo/Sinks/TyperSink.cs)。
 
 ```csharp
 using TextPipeline;
 using TextPipeline.Postprocess;
-using TMPro;
-using UnityEngine;
 
-[Markup("tint")]
-public sealed class TintSink : ITextSink
+[Markup("timer")]
+public sealed class TimerSink : TextSink
 {
-    [MarkupProperty("strength", MarkupDataType.Float)]
-    public float Strength { get; set; } = 1f;
+    private float duration;
+    private float until;
 
-    public ITextPipeline TextPipeline { get; set; }
+    [MarkupMethod("wait")]
+    public void Wait([MarkupParam("seconds", MarkupDataType.Float)] float seconds)
+        => duration = seconds;
 
-    [MarkupMethod("log")]
-    public void Log([MarkupParam("msg", MarkupDataType.String)] string message = "ping")
+    public override void Execute(MethodSegment marker, ExecutionContext context)
     {
-        Debug.Log($"[tint] {message} (strength={Strength})");
-    }
+        foreach (var prior in context.Segments)
+            if (prior.Sink == this && prior.SourceOrder < marker.SourceOrder && context.IsPending(prior))
+                return;
 
-    public void PostProcess(TextSegment[] segments)
-    {
-        var mesh = TextPipeline.textMesh;
-        foreach (var segment in segments)
-        {
-            segment.DoEffect(this, range =>
-            {
-                var c = Color.Lerp(Color.white, new Color(1f, 0.8f, 0.2f), Mathf.Clamp01(Strength));
-                var color32 = (Color32)c;
-                foreach (ref var ch in range)
-                {
-                    if (!ch.isVisible) continue;
-                    var colors = mesh.textInfo.meshInfo[ch.materialReferenceIndex].colors32;
-                    for (var corner = 0; corner < 4; corner++)
-                    {
-                        color32.a = colors[ch.vertexIndex + corner].a;
-                        colors[ch.vertexIndex + corner] = color32;
-                    }
-                }
-            });
-        }
-        mesh.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
+        if (marker.TryInvoke()) until = context.ElapsedTime + duration;
+        if (context.ElapsedTime >= until) context.TryComplete(marker);
     }
 }
 ```
 
-### 3.2 协程 Sink 模式 A：串行调度
+## 中断与释放
 
-逐段 `yield return segment.DoEffect(...)`，前一段（或前一个协程单标记）完全结束才会进入下一段。适合打字机、顺序淡入等效果（示例参考 `TyperSink` 与 `SerialRevealSink`）：
+Interrupt 按未完成单元调用。Skip 可以写入终态并固化需要保留的通道。Replace、Disable、Destroy 应停止本轮业务。共用资源统一在 Dispose 释放。默认 scope 0 与非零 scope 都只在当前文本和阶段内复用，Refresh 后实例重建。
 
-```csharp
-public IEnumerator PostProcess(TextSegment[] segments)
-{
-    foreach (var segment in segments)
-        yield return segment.DoEffect(this, ProcessRange);
-}
-```
-
-### 3.3 协程 Sink 模式 B：交错并行调度
-
-手工持有每个段返回的 `IEnumerator`，每帧逐个调用 `MoveNext()` 并在 `finally` 中 `Dispose()`。由于 `ScopedSegmentEnumerator` 每次 `MoveNext()` 前注入该段快照、结束后保存段内改动并恢复宿主旧快照，各段之间**不会相互污染属性**（示例参考 `ParallelRevealSink`）：
-
-```csharp
-public IEnumerator PostProcess(TextSegment[] segments)
-{
-    var runs = new IEnumerator[segments.Length];
-    for (var i = 0; i < segments.Length; i++)
-        runs[i] = segments[i].DoEffect(this, ProcessRange);
-
-    try
-    {
-        var active = runs.Length;
-        while (active > 0)
-        {
-            for (var i = 0; i < runs.Length; i++)
-            {
-                if (runs[i] == null) continue;
-                if (runs[i].MoveNext()) continue;
-                (runs[i] as System.IDisposable)?.Dispose();
-                runs[i] = null;
-                active--;
-            }
-
-            TextPipeline.textMesh.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
-            if (active > 0)
-                yield return null;
-        }
-    }
-    finally
-    {
-        foreach (var run in runs)
-            (run as System.IDisposable)?.Dispose();
-    }
-}
-```
-
-> **嵌套迭代器注意**：在 `ProcessRange` 或协程 `[MarkupMethod]` 内 `yield return` 的子 `IEnumerator`（例如 `WaitForSeconds` 或辅助协程）会由 `ScopedSegmentEnumerator` 自动压栈推进，并同样处于该段的属性作用域中；如果在协程体中修改了标注属性，修改仅保留给**该 `TextSegment` 自己**，不会泄漏到兄弟段或宿主默认属性。
-
-> **空 `segments` 防护**。有效空块仍可能生成空数组。持续循环协程可以在开头检查 `if (segments.Length == 0) yield break;`。本次文档未使用的默认实例只缓存，不执行。
-
-## 4. `TextInfoRange` 高效安全遍历
-
-`TextInfoRange` 是指向正式 `TMP_TextInfo.characterInfo[StartIndex..EndIndex)` 的零复制 `readonly struct` 视图。
-
-- **无分配值遍历**：`foreach (var ch in range)` 直接使用结构体枚举器，不装箱、不分配数组（按值拷贝 `TMP_CharacterInfo`）。
-- **无分配原地修改**：`foreach (ref var ch in range)` 直接返回引用，可修改 `characterInfo` 字段。
-- **下标随机访问**：`range.CharacterAt(i)` 返回 `ref TMP_CharacterInfo`（带越界检查，`0 <= i < range.CharacterCount`）。
-
-操作 TMP 网格时的必备防护：
-
-1. 总是先检查 `if (!character.isVisible) continue;`（空格、换行、零宽字符的顶点索引无效或与其他字符重叠）。
-2. 通过 `meshInfo[character.materialReferenceIndex]` 取 `vertices` 或 `colors32`，再偏移 `character.vertexIndex + corner`（`corner` 为 `0..3`），以正确支持多材质 / Fallback 字体 / Sprite。
-3. 只上传实际改动的数据标志：`TMP_VertexDataUpdateFlags.Vertices`、`Colors32`，不要无差别每帧上传 `All`。
-4. 修改顶点透明度时注意保留 RGB，修改着色时注意保留原有 Alpha（避免破坏 `typer`/`serial` 的显隐）。
-
-## 5. 持续动画与网格快照模式
-
-对于每帧叠加位移或色相的持续效果（如 `WaveSink`、`ShakeSink`、`RainbowSink`）：
-
-- 在 `PostProcess` 开头调用 `text.textInfo.CopyMeshInfoVertexData()` 保存一次基准网格快照。
-- 每帧先 `Array.Copy` 把基准数组拷贝回 `text.textInfo.meshInfo[m]`，再跑各段 `DoEffect` 累加偏移，最后一次性调用 `UpdateVertexData(...)`。
-- 如果不还原基准而直接 `+= offset`，字符会在数帧内飞出屏幕。
-
-```csharp
-[Markup("wave-simple")]
-public sealed class SimpleWaveSink : ITextSinkCoroutine
-{
-    [MarkupProperty("amplitude", MarkupDataType.Float)]
-    public float Amplitude { get; set; } = 6f;
-
-    [MarkupProperty("speed", MarkupDataType.Float)]
-    public float Speed { get; set; } = 4f;
-
-    public ITextPipeline TextPipeline { get; set; }
-    private TMP_MeshInfo[] _baseline;
-
-    public IEnumerator PostProcess(TextSegment[] segments)
-    {
-        if (segments.Length == 0) yield break;
-
-        var text = TextPipeline.textMesh;
-        _baseline = text.textInfo.CopyMeshInfoVertexData();
-        while (true)
-        {
-            for (var m = 0; m < _baseline.Length; m++)
-                Array.Copy(_baseline[m].vertices, text.textInfo.meshInfo[m].vertices, _baseline[m].vertices.Length);
-
-            foreach (var segment in segments)
-                segment.DoEffect(this, Apply);
-
-            text.UpdateVertexData(TMP_VertexDataUpdateFlags.Vertices);
-            yield return null;
-        }
-    }
-
-    private void Apply(TextInfoRange range)
-    {
-        var time = Time.time * Speed;
-        for (var i = 0; i < range.CharacterCount; i++)
-        {
-            var ch = range.CharacterAt(i);
-            if (!ch.isVisible) continue;
-            var offset = Vector3.up * (Mathf.Sin(time + i * 0.45f) * Amplitude);
-            var verts = TextPipeline.textMesh.textInfo.meshInfo[ch.materialReferenceIndex].vertices;
-            for (var corner = 0; corner < 4; corner++)
-                verts[ch.vertexIndex + corner] += offset;
-        }
-    }
-}
-```
-
-> **多效果叠加同一网格**：若同时存在 `wave` 与 `shake` 作用于同一个 TMP 对象，若两者各自在每帧用自己的 `_baseline` 覆写 `meshInfo.vertices`，后者会抹掉前者位移。需要叠加时，应由项目侧设计统一的网格缓存与提交层（例如先还原基准、多个效果只写入增量、帧末统一提交 `UpdateVertexData`）。
-
-## 6. 协程单标记范例
-
-下面展示如何在打字机等顺序流中支持等待指令：
-
-```csharp
-[MarkupMethod("pause")]
-public IEnumerator Pause([MarkupParam("seconds", MarkupDataType.Float, allowDefault: false)] float seconds)
-{
-    yield return new WaitForSeconds(Mathf.Max(0f, seconds));
-}
-```
-
-当文本中出现 `<typer : pause(0.4)>` 时，`PostProcessorExecute` 会将其编译成一个 `TextSegment`；在 `foreach (var seg in segments) yield return seg.DoEffect(...)` 中，`ExecuteCoroutineBody` 会调用该方法并将返回的 `IEnumerator` 交由 `ScopedSegmentEnumerator` 推进等待。
-
-## 7. 有状态 Sink 的复用注意事项
-
-- `scope = 0` 实例在同一宿主组件上会**跨文本复用**（如 `LifetimeSink` 的 `_age` 持续累计）；如果需要每次设置新文本时重置的局部变量，请在 `PostProcess` 开头重置它们。
-- 避免将单次文本的临时 `TMP_MeshInfo[]` 快照与跨文本持久统计混为一谈；在 `PostProcess` 中重新采集 `_baseline`，防止旧文本长度的网格数组越界。
-- 若协程持有外部订阅或状态标记，务必使用 `try { ... } finally { ... }` 清理，因为宿主在禁用或替换文本时会直接 `StopCoroutine` 终止迭代器。
-
-## 8. 开发自检清单
-
-- [ ] Sink 类为非抽象非泛型、实现 `ITextSink` 或 `ITextSinkCoroutine`，具备无参构造函数，宿主属性类型为 `ITextPipeline`。
-- [ ] 所有 `[Markup]`、`[MarkupProperty]`、`[MarkupMethod]`、`[MarkupParam]` 名称均为小写字母开头的合法标识符。
-- [ ] 属性可读可写、非索引，类型与 `MarkupDataType` 严格对应。
-- [ ] 单值调用方法总参数数为 1 且已标注 `[MarkupParam]`；无 `out` / `ref` 或泛型参数。
-- [ ] 若需要并行段调度，已手工驱动 `IEnumerator[]` 并确保 `Dispose()`，没有误依赖 `CoroutineType.Parallel`。
-- [ ] 访问 TMP 顶点/颜色前已判断 `isVisible`，并使用 `materialReferenceIndex` + `vertexIndex`。
-- [ ] 持续动画已处理 `segments.Length == 0`、基准还原及 `try/finally` 清理。
-- [ ] 已在 **Edit > Project Settings > Text Pipeline** 添加顺序；若位于自定义 `.asmdef`，已注册对应程序集。
+销毁处于启用状态的宿主时，Unity 会先调用 `OnDisable`，再调用 `OnDestroy`。两个宿主都会在禁用时中断旧计划并释放实例。已收到 `Disable` 的单元不会再收到 `Destroy`，因此不要把必要的清理逻辑只放在 `Destroy` 分支中。

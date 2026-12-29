@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using NUnit.Framework;
-using TextPipeline.Postprocess;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEngine;
@@ -10,20 +9,6 @@ namespace TextPipeline.Editor.Tests
 {
     public sealed class TextPipelineSettingsBakeTests
     {
-        [Markup("settings-first")]
-        public sealed class FirstSink : ITextSink
-        {
-            public ITextPipeline TextPipeline { get; set; }
-            public void PostProcess(TextSegment[] segments) { }
-        }
-
-        [Markup("settings-second")]
-        public sealed class SecondSink : ITextSink
-        {
-            public ITextPipeline TextPipeline { get; set; }
-            public void PostProcess(TextSegment[] segments) { }
-        }
-
         public sealed class FirstSource : ITextSource
         {
             public ITextPipeline TextPipeline { private get; set; }
@@ -75,13 +60,10 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Bake_ResourceContainsConfiguredOrder_AndPreservesGuid()
         {
-            Configure(typeof(SecondSink), typeof(FirstSink));
             ConfigureSources(typeof(SecondSource), typeof(FirstSource));
             var guid = AssetDatabase.AssetPathToGUID(bakedPath);
             var baked = TextPipelineSettingsBaker.Bake();
             Assert.That(Resources.Load<TextPipelineSettings>(TextPipelineSettings.ResourceName), Is.SameAs(baked));
-            Assert.That(baked.TextSinks[typeof(SecondSink)], Is.EqualTo(0));
-            Assert.That(baked.TextSinks[typeof(FirstSink)], Is.EqualTo(1));
             Assert.That(baked.TextSources[typeof(SecondSource)], Is.EqualTo(0));
             Assert.That(baked.TextSources[typeof(FirstSource)], Is.EqualTo(1));
             TextPipelineSettingsBaker.Bake();
@@ -91,64 +73,59 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Bake_AfterOrderChange_InvalidatesPreviouslyReadCache()
         {
-            Configure(typeof(FirstSink), typeof(SecondSink));
             ConfigureSources(typeof(FirstSource), typeof(SecondSource));
             var baked = TextPipelineSettingsBaker.Bake();
-            Assert.That(baked.TextSinks[typeof(FirstSink)], Is.EqualTo(0));
             Assert.That(baked.TextSources[typeof(FirstSource)], Is.EqualTo(0));
-            Configure(typeof(SecondSink), typeof(FirstSink));
             ConfigureSources(typeof(SecondSource), typeof(FirstSource));
             TextPipelineSettingsBaker.Bake();
-            Assert.That(baked.TextSinks[typeof(FirstSink)], Is.EqualTo(1));
-            Assert.That(baked.TextSinks[typeof(SecondSink)], Is.EqualTo(0));
             Assert.That(baked.TextSources[typeof(FirstSource)], Is.EqualTo(1));
         }
 
         [Test]
         public void BuildPreprocessor_BakesLatestProjectSettings()
         {
-            Configure(typeof(SecondSink));
+            ConfigureSources(typeof(SecondSource));
             new TextPipelineSettingsBaker().OnPreprocessBuild(null);
             var baked = Resources.Load<TextPipelineSettings>(TextPipelineSettings.ResourceName);
-            Assert.That(baked.TextSinks.Count, Is.EqualTo(1));
-            Assert.That(baked.TextSinks[typeof(SecondSink)], Is.EqualTo(0));
-            StringAssert.Contains(typeof(SecondSink).FullName,
+            Assert.That(baked.TextSources.Count, Is.EqualTo(1));
+            Assert.That(baked.TextSources[typeof(SecondSource)], Is.EqualTo(0));
+            StringAssert.Contains(typeof(SecondSource).FullName,
                 File.ReadAllText(TextPipelineProjectSettings.SettingsPath));
         }
 
         [Test]
         public void FirstBake_MigratesLegacyResourceOrder()
         {
-            Configure(typeof(SecondSink), typeof(FirstSink));
+            ConfigureSources(typeof(SecondSource), typeof(FirstSource));
             TextPipelineSettingsBaker.Bake();
-            Configure();
+            ConfigureSources();
             var serialized = new SerializedObject(settings);
             serialized.FindProperty("initialized").boolValue = false;
             serialized.ApplyModifiedPropertiesWithoutUndo();
             var baked = TextPipelineSettingsBaker.Bake();
-            Assert.That(baked.TextSinks[typeof(SecondSink)], Is.EqualTo(0));
-            Assert.That(baked.TextSinks[typeof(FirstSink)], Is.EqualTo(1));
+            Assert.That(baked.TextSources[typeof(SecondSource)], Is.EqualTo(0));
+            Assert.That(baked.TextSources[typeof(FirstSource)], Is.EqualTo(1));
         }
 
         [Test]
         public void Import_UndoAndRedoPersistWithoutAnOpenSettingsEditor()
         {
-            Configure(typeof(FirstSink));
+            ConfigureSources(typeof(FirstSource));
             var imported = ScriptableObject.CreateInstance<TextPipelineSettings>();
             try
             {
                 var serialized = new SerializedObject(imported);
-                var names = serialized.FindProperty("sinkSequenceTypeNames");
+                var names = serialized.FindProperty("sourceSequenceTypeNames");
                 names.arraySize = 1;
-                names.GetArrayElementAtIndex(0).stringValue = typeof(SecondSink).AssemblyQualifiedName;
+                names.GetArrayElementAtIndex(0).stringValue = typeof(SecondSource).AssemblyQualifiedName;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 settings.ImportFrom(imported);
                 Undo.FlushUndoRecordObjects();
                 Undo.PerformUndo();
-                StringAssert.Contains(typeof(FirstSink).FullName,
+                StringAssert.Contains(typeof(FirstSource).FullName,
                     File.ReadAllText(TextPipelineProjectSettings.SettingsPath));
                 Undo.PerformRedo();
-                StringAssert.Contains(typeof(SecondSink).FullName,
+                StringAssert.Contains(typeof(SecondSource).FullName,
                     File.ReadAllText(TextPipelineProjectSettings.SettingsPath));
             }
             finally { UnityEngine.Object.DestroyImmediate(imported); }
@@ -157,28 +134,16 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Bake_DuplicateResourceKeys_FailsBeforeOverwriting()
         {
-            Configure(typeof(FirstSink));
+            ConfigureSources(typeof(FirstSource));
             var baked = TextPipelineSettingsBaker.Bake();
             var before = EditorJsonUtility.ToJson(baked);
             AssetDatabase.CreateFolder("Assets", "TextPipelineSettingsBakeTests");
             AssetDatabase.CreateFolder(DuplicateFolder, "Resources");
             var duplicate = ScriptableObject.CreateInstance<TextPipelineSettings>();
             AssetDatabase.CreateAsset(duplicate, DuplicateFolder + "/Resources/" + TextPipelineSettings.ResourceName + ".asset");
-            Configure(typeof(SecondSink));
+            ConfigureSources(typeof(SecondSource));
             Assert.Throws<BuildFailedException>(() => TextPipelineSettingsBaker.Bake());
             Assert.That(EditorJsonUtility.ToJson(baked), Is.EqualTo(before));
-        }
-
-        private void Configure(params Type[] sinks)
-        {
-            var serialized = new SerializedObject(settings);
-            var names = serialized.FindProperty("sinkSequenceTypeNames");
-            names.arraySize = sinks.Length;
-            for (var i = 0; i < sinks.Length; i++)
-                names.GetArrayElementAtIndex(i).stringValue = sinks[i].AssemblyQualifiedName;
-            serialized.FindProperty("sourceSequenceTypeNames").arraySize = 0;
-            serialized.ApplyModifiedPropertiesWithoutUndo();
-            settings.SaveSettings();
         }
 
         private void ConfigureSources(params Type[] sources)

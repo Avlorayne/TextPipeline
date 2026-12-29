@@ -1,55 +1,33 @@
-using System.Collections;
 using TextPipeline.Postprocess;
-using TMPro;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>HSV 彩虹色相循环 Sink：仅写入本段覆盖字符的 RGB，保留原有 Alpha 及其他段着色。</summary>
     [Markup("rainbow")]
-    public sealed class RainbowSink : ITextSinkCoroutine
+    public sealed class RainbowSink : TextSink
     {
         [MarkupProperty("speed", MarkupDataType.Float)]
-        public float Speed { get; set; } = 0.2f;
-
+        public float Speed { get; set; } = .2f;
         [MarkupProperty("spread", MarkupDataType.Float)]
-        public float Spread { get; set; } = 0.08f;
+        public float Spread { get; set; } = .08f;
 
-        public ITextPipeline TextPipeline { get; set; }
-        private TMP_MeshInfo[] _baseline;
-
-        public IEnumerator PostProcess(TextSegment[] segments)
+        public override void Execute(TextSegment segment, ExecutionContext context)
         {
-            if (segments == null || segments.Length == 0) yield break;
-
-            var text = TextPipeline?.textMesh;
-            if (!MeshSnapshotHelper.HasValidCharacters(text)) yield break;
-
-            _baseline = text.textInfo.CopyMeshInfoVertexData();
-            while (true)
+            float phase = context.ElapsedTime * (float)segment.Config["speed"];
+            float spread = (float)segment.Config["spread"];
+            int index = segment.CharacterIndex;
+            foreach (ref var glyph in segment)
             {
-                foreach (var segment in segments)
-                    segment.DoEffect(this, Apply);
-                text.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
-                yield return null;
-            }
-        }
-
-        private void Apply(TextInfoRange range)
-        {
-            var textInfo = TextPipeline.textMesh.textInfo;
-            MeshSnapshotHelper.RestoreSegmentColors(textInfo, _baseline, range);
-
-            var index = 0;
-            foreach (ref var character in range)
-            {
-                if (character.isVisible)
+                float hue = Mathf.Repeat(phase + index++ * spread, 1f);
+                if (!glyph.isVisible) continue;
+                var colors = segment.TextInfo.meshInfo[glyph.materialReferenceIndex].colors32;
+                Color32 tint = Color.HSVToRGB(hue, .85f, 1f);
+                for (int j = 0; j < 4; ++j)
                 {
-                    var hue = Mathf.Repeat(Time.time * Speed + index * Spread, 1f);
-                    var color = (Color32)Color.HSVToRGB(hue, 0.85f, 1f);
-                    MeshSnapshotHelper.SetCharacterColor(textInfo, character, color, preserveAlpha: true);
+                    int vertex = glyph.vertexIndex + j;
+                    tint.a = colors[vertex].a;
+                    colors[vertex] = tint;
                 }
-                index++;
             }
         }
     }

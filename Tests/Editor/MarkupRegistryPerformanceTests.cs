@@ -14,14 +14,13 @@ namespace TextPipeline.Editor.Tests
         private static float _observed;
 
         [Markup("performanceprobe")]
-        private sealed class BenchmarkSink : ITextSinkBase
+        private sealed class BenchmarkSink : TextSink
         {
             [MarkupProperty("speed", MarkupDataType.Float)]
             public float Speed { get; set; } = 0.25f;
 
             public float LastDelay { get; private set; }
 
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupMethod("delay")]
             public void Delay([MarkupParam("seconds", MarkupDataType.Float)] float seconds)

@@ -10,34 +10,26 @@ namespace TextPipeline.Runtime.Tests
     public sealed class TextUpdateBindingTests : TextUpdateFixture
     {
         [Markup("capture")]
-        public sealed class CaptureSink : ITextSink
+        public sealed class CaptureSink : TextSink
         {
             public static readonly StringBuilder Output = new();
             public static int Calls;
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupMethod("mark")]
             public void Mark() => Output.Append('|');
 
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
                 Calls++;
-                foreach (var step in segments)
-                    step.DoEffect(this, range =>
-                    {
-                        Assert.Greater(range.CharacterCount, 0);
-                        for (int i = 0; i < range.CharacterCount; i++)
-                        {
-                            ref var c = ref range.CharacterAt(i);
-                            Output.Append(c.elementType == TMP_TextElementType.Sprite ? '#' : c.character);
-                        }
-                    });
+                Assert.Greater(segment.CharacterCount, 0);
+                foreach (ref var c in segment)
+                    Output.Append(c.elementType == TMP_TextElementType.Sprite ? '#' : c.character);
+                context.TryComplete(segment);
             }
         }
 
         private TextPipelineUGUI Label()
         {
-            Register("sinkSequenceTypeNames", typeof(CaptureSink));
             var tmp = (TextPipelineUGUI)CreateHost(true);
             tmp.enableWordWrapping = true;
             tmp.spriteAsset = Resources.Load<TMP_SpriteAsset>("Sprite Assets/EmojiOne");
@@ -47,7 +39,8 @@ namespace TextPipeline.Runtime.Tests
         }
 
         [TestCase("<unknown><capture>Hello</capture></unknown>", "Hello")]
-        [TestCase("<b>A<capture>B<capture>C</capture>D</capture>E</b>", "BCD")]
+        // Outer segments B and D execute before the nested segment C.
+        [TestCase("<b>A<capture>B<capture>C</capture>D</capture>E</b>", "BDC")]
         [TestCase("AA<capture>AA</capture>AA<capture>AA</capture>", "AAAA")]
         [TestCase("<capture>A<br>B</capture>", "A\nB")]
         [TestCase("<capture>A…B</capture><capture:mark>", "A…B|")]

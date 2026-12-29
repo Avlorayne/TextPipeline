@@ -13,21 +13,16 @@ namespace TextPipeline.Runtime.Tests
     public sealed class TextPipelineLifecycleTests
     {
         [Markup("runprobe")]
-        public sealed class RunningSink : ITextSinkCoroutine
+        public sealed class RunningSink : TextSink
         {
             public static readonly Dictionary<int, int> Ticks = new();
             public static int RunCount;
-            public ITextPipeline TextPipeline { get; set; }
+            private readonly int _run = ++RunCount;
 
-            public IEnumerator PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
-                int run = ++RunCount;
-                Ticks[run] = 0;
-                while (true)
-                {
-                    Ticks[run]++;
-                    yield return null;
-                }
+                Ticks.TryGetValue(_run, out int previous);
+                Ticks[_run] = previous + 1;
             }
         }
 
@@ -42,9 +37,6 @@ namespace TextPipeline.Runtime.Tests
         {
             _previousSettings = (TextPipelineSettings)SettingsField.GetValue(null);
             _settings = ScriptableObject.CreateInstance<TextPipelineSettings>();
-            ((List<string>)typeof(TextPipelineSettings)
-                .GetField("sinkSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(_settings)).Add(typeof(RunningSink).AssemblyQualifiedName);
             SettingsField.SetValue(null, _settings);
             MarkupRegistry.RegisterMarkups(new[] { typeof(RunningSink).Assembly });
             RunningSink.Ticks.Clear();

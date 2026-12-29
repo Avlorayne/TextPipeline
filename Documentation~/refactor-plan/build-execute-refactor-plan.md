@@ -31,7 +31,7 @@
 
 ### 2.2 同时保留两种顺序
 
-**每帧效果顺序**先看生命周期，再看阶段内 BFS 深度，最后按段内字符顺序。深度取接收该段的效果所在层级，外层先执行，内层可以叠加或覆盖已有结果。建议同层按原文稳定排列。构建可以使用 DFS，交付时按层展开。不能为了复用实例，把其所有段提前或挪到一起。
+**每帧效果顺序**先看生命周期，再看阶段内 BFS 深度，最后按段内字符顺序。深度取接收该段的效果所在层级，外层先执行，内层可以叠加或覆盖已有结果。同层按原文稳定排列。构建可以使用 DFS，交付时按层展开。不能为了复用实例，把其所有段提前或挪到一起。
 
 **业务推进顺序**按所属 Sink 的原文位置和输入序号判断。BFS 决定这一轮先访问谁，无法说明打字机是否已推进到某个方法锚点。构建结果必须保留足够的位置关系，以便 Sink 判断当前单元能否推进。
 
@@ -75,7 +75,14 @@
 | 每帧 | 恢复 Current，依次推进活跃的 Persistence → Appearance → Disappearance，最后统一提交 |
 | 阶段完成 | 停止推进该阶段，已完成单元不再重新占用原来的 BFS 位置 |
 
-等待和迭代由 Executor 驱动。Sink 不启动协程，不持有 `ITextPipeline`，也不自行调度异步任务。同步调用路径为 `Executor → TextSegment.Execute(context) → Sink.Execute(segment, context)`。方法段通过对应的同步入口推进。UniTask 若用于帧等待，依赖留在执行器一侧。
+等待和迭代由 Executor 驱动。Sink 不启动协程，不持有 `ITextPipeline`，也不自行调度异步任务。同步调用路径为 `Executor → TextSegment.Execute(context) → Sink.Execute(segment, context)`。方法段通过对应的同步入口推进。执行器用 `UniTask.NextFrame()` 等待下一帧。
+
+**两种宿主共用的执行器运行约定**
+
+- 每个 TMP 持有一个 [Executor](../../Runtime/Postprocess/Build&Execute/Executor.cs)。`RunAsync(write)` 在取得写入权后才同步调用 `write` 完成布局和构建，返回空计划可以处理纯文本。首轮时间增量为 0，之后读取 `Time.deltaTime`。任务在活跃效果全部停止或其他请求接管后结束，常驻效果可能一直运行。
+- 正常换文先停止旧 Appearance。存在退场单元时，下一帧开始在 Persistence 之上运行 Disappearance，最后一帧提交后再换文。没有退场单元时可直接换文。`replace: true` 或退场中再次换文会立即停止旧计划，丢弃尚未落地的写入。
+- 回调中重入换文会撤销本轮后续调度与提交，回调返回后再清理旧计划，下一帧处理最新写入。Skip 同步呈现终态，保留未来退场的能力。Disable 和 Destroy 清理旧计划，Destroy 后不再接受写入。
+- 默认执行器使用 [TextRenderState](../../Runtime/Postprocess/Build&Execute/TextRenderState.cs) 恢复和提交。测试可替换上传回调及帧时钟。布局重建后需由宿主重新绑定。
 
 ### 3.2 共享时钟与完成登记
 
@@ -117,11 +124,16 @@ foreach (ref var character in segment)
     if (!character.isVisible) continue;
     ref var mesh = ref segment.TextInfo.meshInfo[character.materialReferenceIndex];
     int firstVertex = character.vertexIndex;
-    // 在当前材质对应的网格中处理该字符的顶点或颜色。
+    for (int i = firstVertex; i < firstVertex + 4; ++i)
+        mesh.colors32[i].a = 128;
 }
+
+// 普通四顶点字符示例。只保留这段的颜色，位移等临时通道仍逐帧恢复。
+context.Freeze(segment, TextChannels.Colors32);
+context.TryComplete(segment);
 ```
 
-Sink 可访问和修改其作用范围对应的 `TMP_CharacterInfo[]`、`TMP_MeshInfo[]` 和所需排版数据。修改字符字段与修改实际网格通道的关系需要在 TMP 中验证。提交由渲染层集中处理，单个 Sink 不自行上传网格。
+Sink 可直接修改其作用范围对应的 `TMP_CharacterInfo[]` 和 `TMP_MeshInfo[]`。在 TMP 3.0.9 中，修改字符记录不会自动更新已生成的网格。可见效果要写入网格的对应通道。执行器在一轮结束时统一调用一次 `UpdateVertexData`，上传顶点、颜色、UV0 和 UV2。单个 Sink 不自行上传。
 
 | 数据 | 用途 |
 |---|---|
@@ -129,19 +141,24 @@ Sink 可访问和修改其作用范围对应的 `TMP_CharacterInfo[]`、`TMP_Mes
 | Baseline | 从 Original 初始化，只接收 Sink 显式固化的持久修改 |
 | Current | 每帧从 Baseline 恢复，再按执行顺序叠加本帧活跃效果 |
 
-渲染层为涉及的可变网格数据保留独立快照，避免浅拷贝共享数组。固化必须限定目标范围和通道，不能将整个 Current 自动回写。完成单元退出后不重放终态，后续活跃单元可以覆盖已固化的同一属性。
+初始 Baseline 只读共享 Original，首次固化时从 Original 深拷贝。恢复时原地写回 TMP 数组的有效区间。快照覆盖字符记录和上述四个网格通道，不包含材质、三角形、法线、切线或行、页等布局表。完成单元退出后不重放终态，后续活跃单元可以覆盖已固化的同一属性。
+
+`context.Freeze(segment, channels, offset, count)` 只能在当前正文段的 Execute 或 Skip 回调中调用。`offset` 从段首以字符计数，默认 0，省略 `count` 时到段尾。可按位组合 `TextChannels.Characters`、`Vertices`、`Colors32`、`Uv0`、`Uv2`。`Characters` 保存完整字符记录，网格固化按原始可见字符定位材质槽和顶点，跳过空格。避免修改映射字段、替换数组或更改网格拓扑。固化保存该时刻目标通道的值，包含同帧更早写入该通道的效果。
+
+`Executor.Redraw()` 只重新上传当前网格，不推进时钟、等待或方法。TMP 触发 `OnPreRenderText`、字符或材质数量变化、网格数组被替换时，旧布局失效。旧计划不再提交，重绘返回 false。新布局应重新绑定和构建，当前不自动迁移旧固化值。
 
 例如同帧 Wave 修改顶点、Highlight 固化颜色。下一帧从 Baseline 恢复时应保留颜色，不能带入上一帧的 Wave 偏移。若另一个活跃效果随后写入相同颜色通道，本帧以它的结果为准。重排后要重新核验字符及网格映射，旧布局的范围不能直接复用。
 
 ## 5. 当前实现与迁移风险
 
-- [当前入口](../../Runtime/Core/TextPipelinePostprocessor.cs)先 Build 再 SortSinks。[构建器](../../Runtime/Postprocess/Build&Execute/InstanceTreeBuilder.cs)缓存默认实例并汇总 SignPost，[执行代码](../../Runtime/Postprocess/Build&Execute/PostProcessorExecute.cs)按实例分别遍历。同类型不同 Scope 的内层正文可能被外层重复接收，先用第 2 节用例锁定差异。
-- [现有 TextSegment](../../Runtime/Postprocess/Build&Execute/TextSegment.cs)用快照和迭代器包装隔离属性。改为固定配置后，验证同一实例多段之间的配置隔离和方法参数位置。[TextPipeline](../../Runtime/Core/TextPipeline.cs) 与 [TextPipelineUGUI](../../Runtime/Core/TextPipelineUGUI.cs) 的协程入口随执行器迁移一并移除。
-- 未截断的有效空块目前可能触发空数组回调。Typer 的可见性恢复和 Highlight 的解绑清理可观察，迁移时单独验证。不要依靠重调历史实例来清理旧效果。
+- [TextPipeline](../../Runtime/Core/TextPipeline.cs) 和 [TextPipelineUGUI](../../Runtime/Core/TextPipelineUGUI.cs) 通过[共用入口](../../Runtime/Core/TextPipelinePostprocessor.cs)把写入委托交给各自的 Executor。正式布局完成并绑定后，ITextSink 走 [ExecutionPlanBuilder](../../Runtime/Postprocess/Build&Execute/ExecutionPlanBuilder.cs)，无需配置 Sink Sequence。纯文本、空文本和关闭后处理也通过执行器切换。
+- 公共注册表接受 ITextSink。两种宿主已移除协程入口和 Sink 排序，Source 仍按配置执行。
+- 块和方法都可写 `| mode=Appearance`、`| mode=Persistence` 或 `| mode=Disappearance`。可与 `| scope=2` 交换顺序，各出现一次。省略时独立取 Persistence，方法也要显式指定所属阶段。同类型跨阶段嵌套时两个阶段都接收内层正文。
+- 无正文的空块不创建实例。只有方法的标签可独立创建实例。
 
 ## 6. 交付与验收
 
-1. **构建**。先验证第 2 节路由、配置、BFS、锚点和分阶段分组，再替换 [InstanceTreeBuilderTests](../../Tests/Editor/InstanceTreeBuilderTests.cs) 中依赖树形结构的断言。沿用 [TextUpdateBindingTests](../../Tests/Runtime/TextUpdateBindingTests.cs) 的布局、截断、空输入及重入用例。
+1. **构建**。使用 [ExecutionPlanBuilderTests](../../Tests/Editor/ExecutionPlanBuilderTests.cs) 和 [TextUpdateBindingTests](../../Tests/Runtime/TextUpdateBindingTests.cs) 验证路由、BFS、配置、锚点、截断和重入。
 2. **执行**。用共享实例多段、仅方法及空阶段验证时钟、阶段顺序和幂等完成。将 [TextSegmentSchedulingTests](../../Tests/Editor/TextSegmentSchedulingTests.cs) 中的隔离要求迁移到新入口，覆盖方法等待、一次性副作用和重绘。
 3. **中断与资源**。两种宿主都跑 [TextPipelineLifecycleTests](../../Tests/Runtime/TextPipelineLifecycleTests.cs)。覆盖正常退场、四类中断、构建失败、连续换文和重复释放，验证旧轮次无法写入新文本。
 4. **渲染**。Wave/Shake 验证局部叠加顺序，Rainbow/Reveal 验证颜色通道，Highlight 验证局部固化，Typer 验证方法和可见性。补充多材质、不可见字符、重排与重绘。
@@ -157,12 +174,39 @@ Sink 可访问和修改其作用范围对应的 `TMP_CharacterInfo[]`、`TMP_Mes
 
 密集样本的 Build 与 PrepareSinks 合计约 4.6%，Execute 约 19%。旧 Execute 含逐 Sink 遍历、复制属性、构造段和实际效果。该样本重复同一 lift 标签 64 次，不能代表 64 个实例，且不覆盖后续帧。
 
-## 7. 尚未定案与实现验证
+## 7. 迁移验收记录
 
-| 项目 | 需要判定的边界 |
-|---|---|
-| 生命周期 | Disappearance 期间 Persistence 是否继续推进，正常退场与新请求强制 Replace 如何衔接 |
-| 标签与路由 | Mode 的标签写法、缺省值和继承规则。同类型跨 Mode 嵌套时，外层是否仍接收内层正文 |
-| 空块与中断 | 显式空块是否产生执行单元。同一实例多段时中断通知的粒度与幂等清理 |
-| 接口 | 方法等待与串行推进的具体协议、完成登记名称、构建结果类型、固化接口 |
-| TMP 验证 | 字符与网格的实际写入路径、快照范围和成本、重建后固化数据如何恢复、提交通道以及重绘时如何重现活跃效果 |
+两种宿主均已接入执行器。[宿主测试](../../Tests/Runtime/SegmentHostTests.cs)覆盖多段共用实例、跳过、退场等待、替换、禁用和重入。[示例测试](../../Tests/Runtime/EffectsDemoTests.cs)覆盖着色固化、位移叠加、打字暂停、串行与并行揭示。空块不生成正文单元，方法可以单独执行。中断只通知未完成单元，释放按实例去重。
+
+### 同步换文
+
+Unity 2022.3.62f3c1 编辑器 PlayMode 的一次回归记录。单位为 µs/次。两列来自同一轮 [TextUpdatePerformanceTests](../../Tests/Runtime/TextUpdatePerformanceTests.cs)，不能和第 6 节的 Windows Player 基线直接比较。
+
+| 输入 | 挂载式 | UGUI |
+|---|---:|---:|
+| 短文本 | 380.230 | 233.083 |
+| 纯文本 | 4886.138 | 2519.438 |
+| 稀疏标签 | 5064.438 | 3006.500 |
+| 密集标签 | 4634.438 | 1982.588 |
+| 混合富文本 | 4334.438 | 3237.875 |
+
+纯文本没有触发效果计划构建、执行和效果上传。TMP 正式排版仍包含在总耗时内。
+
+### 执行器开销
+
+[ExecutorPerformanceTests](../../Tests/Editor/ExecutorPerformanceTests.cs) 使用 256 字符、64 个正文段和单材质的合成布局，预热后取 7 个样本中位数。使用已完成的 UniTask 代替真实帧等待，提交回调只计次，不包含 TMP 排版和 GPU 上传。分配按当前线程的 Unity `GC.Alloc` 事件计数。
+
+| 测量窗口 | 耗时 µs | 分配次数 |
+|---|---:|---:|
+| 手工装配测试计划，不含语法树路由 | 76.200 | 408 |
+| 稳定帧，按 254 轮平均 | 17.931 | 0 |
+| 退场 32 轮及释放合计 | 618.000 | 20 |
+| Replace 中断及释放 | 8.700 | 1 |
+
+这些数值用于定位开销。实际宿主的等待、提交和自定义效果会产生额外成本。
+
+### TMP 数据边界
+
+[TextRenderStateTests](../../Tests/Editor/TextRenderStateTests.cs) 在 TextMeshPro 和 TextMeshProUGUI 上检查字符记录、顶点、颜色、UV、重绘和等长重排。使用 EmojiOne 的双材质用例只固化 Sprite 的颜色，恢复并提交后分别核对字体网格和 Sprite 网格，防止跨材质写入。
+
+TMP 重新排版会使旧映射失效，需用 Refresh 重新绑定，旧布局的固化值不会自动迁移。本项目 TMP 3.0.9 的常规 3D 和 UGUI 渲染入口均按每字符四个顶点生成网格。本次没有验证八顶点的体积字形或独立 Player 的视觉效果。

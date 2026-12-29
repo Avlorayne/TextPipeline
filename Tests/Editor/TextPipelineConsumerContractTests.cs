@@ -19,12 +19,11 @@ namespace TextPipeline.Editor.Tests
     public sealed class TextPipelineConsumerContractTests
     {
         [Markup("probe")]
-        private sealed class ProbeSink : ITextSink
+        private sealed class ProbeSink : TextSink
         {
             public static readonly List<string> Processed = new();
             public static readonly List<string> Markers = new();
 
-            public ITextPipeline TextPipeline { get; set; }
 
             [MarkupProperty("label", MarkupDataType.String)]
             public string Label { get; set; } = "default";
@@ -41,20 +40,14 @@ namespace TextPipeline.Editor.Tests
                 Markers.Add(message);
             }
 
-            public void PostProcess(TextSegment[] segments)
+            public override void Execute(TextSegment segment, ExecutionContext context)
             {
-                foreach (var segment in segments)
-                {
-                    segment.DoEffect(this, content =>
-                    {
-                        var characters = new char[content.CharacterCount];
-                        var index = 0;
-                        foreach (var character in content)
-                            characters[index++] = character.character;
-
-                        Processed.Add($"{Label}|{Strength:0.0}|{Enabled}|{new string(characters)}");
-                    });
-                }
+                var characters = new char[segment.CharacterCount];
+                int index = 0;
+                foreach (ref var glyph in segment) characters[index++] = glyph.character;
+                var config = segment.Config;
+                Processed.Add($"{config["label"]}|{config["strength"]:0.0}|{config["enabled"]}|{new string(characters)}");
+                context.TryComplete(segment);
             }
 
             public static void Reset()
@@ -80,8 +73,6 @@ namespace TextPipeline.Editor.Tests
         private static readonly FieldInfo SettingsInstanceField = typeof(TextPipelineSettings)
             .GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic);
 
-        private static readonly FieldInfo SinkSequenceField = typeof(TextPipelineSettings)
-            .GetField("sinkSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic);
 
         private static readonly FieldInfo SourceSequenceField = typeof(TextPipelineSettings)
             .GetField("sourceSequenceTypeNames", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -118,7 +109,6 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void ConsumerSink_ProcessesBlockProperties_Markers_DefaultArguments_AndEscapedText()
         {
-            ConfigureSinks(typeof(ProbeSink));
             CreatePipeline();
 
             var output = _pipeline.SetOriginalText(
@@ -138,7 +128,6 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Pipeline_OrdersSources_AndHonoursPreAndPostProcessingFlags()
         {
-            ConfigureSinks(typeof(ProbeSink));
             ConfigureSources(typeof(PrefixSource));
             var source = CreatePipelineWithPrefixSource("<probe : label = \"source\">");
 
@@ -161,7 +150,6 @@ namespace TextPipeline.Editor.Tests
         [Test]
         public void Lifecycle_OnEnable_RebuildsSerializedOriginalText_WhenEnabled()
         {
-            ConfigureSinks(typeof(ProbeSink));
             _pipelineObject = new GameObject("TextPipeline lifecycle consumer test", typeof(RectTransform),
                 typeof(Canvas),
                 typeof(CanvasRenderer));
@@ -211,12 +199,6 @@ namespace TextPipeline.Editor.Tests
             _pipeline.processTextOnEnable = false;
             _pipelineObject.SetActive(true);
             return source;
-        }
-
-        private void ConfigureSinks(params Type[] types)
-        {
-            ((List<string>)SinkSequenceField.GetValue(_testSettings)).AddRange(
-                types.Select(type => type.AssemblyQualifiedName));
         }
 
         private void ConfigureSources(params Type[] types)

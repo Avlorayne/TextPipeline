@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using TextPipeline.Postprocess;
@@ -24,16 +23,10 @@ namespace TextPipeline
         public override string text
         {
             get => base.text;
-            set
-            {
-                // Always execute TMP's original setter before entering the pipeline.
-                base.text = value;
-                SetOriginalText(value);
-            }
+            set => SetOriginalText(value);
         }
 
         private readonly TextPipelinePostprocessor _postprocessor = new();
-        private readonly List<Coroutine> _sinkCoroutines = new();
         private ITextSource[] _textSources;
         private string _textCache;
         private bool _isProcessing;
@@ -75,14 +68,14 @@ namespace TextPipeline
 
         protected override void OnDisable()
         {
-            StopEffects();
-            base.OnDisable();
+            try { _postprocessor.Interrupt(InterruptReason.Disable); }
+            finally { base.OnDisable(); }
         }
 
         protected override void OnDestroy()
         {
-            StopEffects();
-            base.OnDestroy();
+            try { _postprocessor.Dispose(); }
+            finally { base.OnDestroy(); }
         }
 
         private void LateUpdate()
@@ -113,11 +106,14 @@ namespace TextPipeline
             _pendingPostProcessing = withPostProcessing;
             _hasPendingText = true;
 
-            if (!_isProcessing)
-            {
-                base.text = input;
-                StopEffects();
+            if (_isProcessing)
+                _postprocessor.Interrupt(InterruptReason.Replace);
+            else if (CanProcessText)
                 ProcessPendingText();
+            else
+            {
+                _postprocessor.Interrupt(InterruptReason.Replace);
+                base.text = input;
             }
 
             if (changed)
@@ -134,7 +130,6 @@ namespace TextPipeline
             _isProcessing = true;
             try
             {
-                StopEffects();
                 FindSources();
                 _textCache = originalText;
 #if UNITY_EDITOR
@@ -154,10 +149,8 @@ namespace TextPipeline
                     }
                 }
 
-                if (withPostProcessing)
-                    _postprocessor.Process(this, _textCache, SetTextAndUpdate);
-                else
-                    SetTextAndUpdate(_textCache);
+                if (!_hasPendingText && CanProcessText)
+                    _postprocessor.Process(this, _textCache, SetTextAndUpdate, withPostProcessing);
             }
             finally
             {
@@ -183,24 +176,10 @@ namespace TextPipeline
                 : sources.OrderBy(source => TextPipelineSettings.Instance.TextSources[source.GetType()]).ToArray();
         }
 
-        /// <summary>停止效果协程而保持文字可见；Refresh 可以重新启动效果。</summary>
-        public void StopEffects()
-        {
-            var running = _sinkCoroutines.ToArray();
-            _sinkCoroutines.Clear();
-            foreach (var coroutine in running)
-            {
-                if (coroutine != null)
-                    StopCoroutine(coroutine);
-            }
-        }
-
-        void ITextPipeline.StartSinkCoroutine(Func<TextSegment[], IEnumerator> postProcess, TextSegment[] steps)
-        {
-            // TMP executes in edit mode too; editor previews must not start runtime effects.
-            if (!Application.IsPlaying(this) || !IsActive()) return;
-            _sinkCoroutines.Add(StartCoroutine(postProcess(steps)));
-        }
+        /// <summary>停止效果而保持文字可见；Refresh 可以重新启动效果。</summary>
+        public void StopEffects() => _postprocessor.Interrupt(InterruptReason.Replace);
+        public void SkipEffects() => _postprocessor.Interrupt(InterruptReason.Skip);
+        public bool Redraw() => _postprocessor.Redraw();
 
 #if UNITY_EDITOR
         protected override void OnValidate()

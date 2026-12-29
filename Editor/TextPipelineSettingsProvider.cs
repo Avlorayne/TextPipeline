@@ -11,7 +11,7 @@ namespace TextPipeline.Editor
 
         private TextPipelineSettingsProvider() : base("Project/Text Pipeline", SettingsScope.Project)
         {
-            keywords = new HashSet<string> { "Text", "Pipeline", "Sink", "Source", "Sequence", "文本", "执行顺序" };
+            keywords = new HashSet<string> { "Text", "Pipeline", "Source", "Sequence", "文本", "执行顺序" };
         }
 
         [SettingsProvider]

@@ -11,37 +11,16 @@ namespace TextPipeline.Editor
     [CustomEditor(typeof(TextPipelineProjectSettings))]
     public class TextPipelineSettingsEditor : UnityEditor.Editor
     {
-        private ReorderableList _sinkList;
         private ReorderableList _sourceList;
 
-        private List<Type> _sinkOptions;
         private List<Type> _sourceOptions;
 
-        private SerializedProperty _sinkProp;
         private SerializedProperty _sourceProp;
 
         private void OnEnable()
         {
-            // 1. 查找属性
-            _sinkProp = serializedObject.FindProperty("sinkSequenceTypeNames");
             _sourceProp = serializedObject.FindProperty("sourceSequenceTypeNames");
 
-            // 2. 初始化 Sink 列表
-            if (_sinkProp != null)
-            {
-                var baseSinkType = typeof(ITextSinkBase);
-                _sinkOptions = TypeFinder.FindDerivedTypes<ITextSinkBase>()
-                    .Where(t => t != baseSinkType && t.IsDefined(typeof(MarkupAttribute), inherit: false))
-                    .ToList();
-                _sinkList = CreateReorderableList(_sinkProp, _sinkOptions, "Sink Sequence (执行顺序: 上→下)");
-            }
-            else
-            {
-                Debug.LogError(
-                    "[TextPipelineSettingsEditor] 未找到 sinkSequenceTypeNames 字段，请检查 TextPipelineProjectSettings.cs。");
-            }
-
-            // 3. 初始化 Source 列表
             if (_sourceProp != null)
             {
                 var baseSourceType = typeof(ITextSource);
@@ -196,10 +175,9 @@ namespace TextPipeline.Editor
         {
             serializedObject.Update();
 
-            EditorGUILayout.HelpBox("配置文本管线的处理顺序。上方的组件优先执行。配置保存于 ProjectSettings；进入 Play Mode 和构建前自动烘焙到 Resources。", MessageType.Info);
+            EditorGUILayout.HelpBox("配置 Source 预处理顺序。上方的组件优先执行。配置保存于 ProjectSettings；进入 Play Mode 和构建前自动烘焙到 Resources。", MessageType.Info);
 
             if (_sourceList != null) _sourceList.DoLayoutList();
-            if (_sinkList != null) _sinkList.DoLayoutList();
 
             ApplyChanges();
         }

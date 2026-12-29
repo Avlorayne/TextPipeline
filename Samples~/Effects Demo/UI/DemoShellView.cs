@@ -251,7 +251,7 @@ namespace TextPipeline.Samples
             DemoUiFactory.AddVerticalLayout(foot.gameObject, padding: 8, spacing: 3);
             DemoUiFactory.CreateText("Pkg", foot.transform, "com.dotline.textpipeline", 11f,
                 DemoTheme.Accent, FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false, wordWrap: false);
-            DemoUiFactory.CreateText("Info", foot.transform, "v1.1.1  |  9 Demo Sinks\n2 Preprocessing Sources\nLiberationSans SDF",
+            DemoUiFactory.CreateText("Info", foot.transform, "v1.2.0  |  9 Demo Sinks\n2 Preprocessing Sources\nLiberationSans SDF",
                 10.5f, DemoTheme.TextMuted, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false, wordWrap: true);
         }
 
@@ -348,12 +348,12 @@ namespace TextPipeline.Samples
         {
             var page = CreateScrollPage("Visual Effects Page", parent);
 
-            AddShowcaseCard(page, "TYPER  /  maxVisibleCharacters + pause(seconds)",
-                "Sequential character reveal with a coroutine single-marker pause in the middle.",
+            AddShowcaseCard(page, "TYPER  /  vertex alpha reveal + pause(seconds)",
+                "Sequential character reveal with a timed pause marker in the middle.",
                 "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.typer);
 
             AddShowcaseCard(page, "WAVE  /  vertex sine animation",
-                "Snapshots baseline vertices once and restores only this sink's own segments per frame.",
+                "Applies a sine offset to the current frame after baseline restoration.",
                 "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.wave);
 
             AddShowcaseCard(page, "SHAKE  /  same-tag nesting & TMP rich text",
@@ -377,7 +377,7 @@ namespace TextPipeline.Samples
 
             var card = DemoUiFactory.CreateCard("Lifetime Card", page.Content,
                 "LIFETIME  /  scope = 0 vs scope = 1",
-                "Click Replay Scope to disable this pipeline for 1.2s and rebuild. scope 0 keeps its instance id and cumulative age; scope 1 creates a new instance and resets age to 0.",
+                "Click Replay Scope to disable this pipeline for 1.2s and rebuild. Both scopes receive fresh instances and restart their clocks.",
                 "TextPipeline", DemoTheme.BadgePipeline, out var actions);
 
             DemoUiFactory.CreateButton(actions.transform, "Replay Scope (1.2s)", ReplayScope,
@@ -423,18 +423,18 @@ namespace TextPipeline.Samples
             var topBar = DemoUiFactory.CreatePanel("Schedule Actions", page.Content, DemoTheme.CardAlt);
             DemoUiFactory.AddHorizontalLayout(topBar.gameObject, padding: 10, spacing: 10, alignment: TextAnchor.MiddleLeft);
             var note = DemoUiFactory.CreateText("Note", topBar.transform,
-                "Compare Execution Trace timestamps: SERIAL finishes A before B begins; PARALLEL manually steps both IEnumerator MoveNext() loops together.",
+                "Compare Execution Trace timestamps: SERIAL finishes A before B begins; PARALLEL advances both ranges in the same iteration.",
                 12.5f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.MidlineLeft);
             DemoUiFactory.SetLayout(note.gameObject, flexWidth: 1f);
             DemoUiFactory.CreateButton(topBar.transform, "Replay Both", ReplayCurrentTab,
                 DemoTheme.ButtonActive, minWidth: 104f, height: 28f, fontSize: 12f);
 
-            AddShowcaseCard(page, "SERIAL  /  yield return segment.DoEffect(...)",
+            AddShowcaseCard(page, "SERIAL  /  advance in source order",
                 "Segment A completes all frames before Segment B starts revealing.",
                 "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.serial, fontSize: 26f, minHeight: 46f);
 
-            AddShowcaseCard(page, "PARALLEL  /  manual MoveNext() interleaving",
-                "Both segments start on the same tick and advance side by side; Disposes cleanly in finally.",
+            AddShowcaseCard(page, "PARALLEL  /  parallel progress",
+                "Both segments start on the same tick and advance independently.",
                 "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.parallel, fontSize: 26f, minHeight: 46f);
 
             return page;
@@ -514,8 +514,8 @@ namespace TextPipeline.Samples
             var page = CreateScrollPage("Combo Page", parent);
 
             AddShowcaseCard(page, "COMBO DIALOGUE  /  5 sinks on one TextPipelineUGUI",
-                "Stacks highlight (sync), typer (visibility + pause), wave (vertices), shake (vertices), and rainbow (colors32) " +
-                "alongside TMP <b> tags. Because WaveSink and ShakeSink restore only their own segments, disjoint ranges coexist cleanly.",
+                "Stacks highlight (sync), typer (Appearance reveal + pause), wave (vertices), shake (vertices), and rainbow (colors32) " +
+                "alongside TMP <b> tags. The executor restores the baseline once before applying Persistence then Appearance.",
                 "COMBO", DemoTheme.BadgeSync, true, false, () => _host.combo, fontSize: 24f, minHeight: 74f);
 
             var tip = DemoUiFactory.CreatePanel("Overlap Note", page.Content, DemoTheme.CardAlt);
@@ -523,9 +523,9 @@ namespace TextPipeline.Samples
             DemoUiFactory.CreateText("Tip Title", tip.transform, "Single-Mesh Rule of Thumb", 13.5f,
                 DemoTheme.WarnText, FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false);
             DemoUiFactory.CreateText("Tip Body", tip.transform,
-                "1. Sync sinks (HighlightSink) run before coroutine sinks so RainbowSink snapshots tinted baseline colors.\n" +
-                "2. Disjoint vertex sinks (wave vs shake on different words) coexist via per-segment baseline restore.\n" +
-                "3. If two vertex sinks target the exact same characters, compose them explicitly or run them in one sink.",
+                "1. Highlight freezes only its selected colors into the baseline.\n" +
+                "2. Wave and shake add offsets to the same live vertex array.\n" +
+                "3. Persistence runs before Appearance (and outer before inner within a phase), so typer masks after highlight freezes.",
                 12f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false);
 
             return page;
