@@ -79,6 +79,27 @@ namespace TextPipeline.Editor.Tests
         [Markup("dup-tag")]
         private sealed class DuplicateMarkupSinkB<T> : TextSink { }
 
+        [Markup("duplicate-property")]
+        private sealed class DuplicatePropertySink<T> : TextSink
+        {
+            [MarkupProperty("good", MarkupDataType.Int)] public int First { get; set; }
+            [MarkupProperty("good", MarkupDataType.Int)] public int Second { get; set; }
+        }
+
+        [Markup("duplicate-method")]
+        private sealed class DuplicateMethodSink<T> : TextSink
+        {
+            [MarkupMethod("go")] public void First() { }
+            [MarkupMethod("go")] public void Second() { }
+        }
+
+        [Markup("duplicate-parameter")]
+        private sealed class DuplicateParameterSink<T> : TextSink
+        {
+            [MarkupMethod("go")]
+            public void Go([MarkupParam("x", MarkupDataType.Int)] int a, [MarkupParam("x", MarkupDataType.Int)] int b) { }
+        }
+
         [Markup("partial-valid")]
         private sealed class InvalidMembersSink<T> : TextSink
         {
@@ -87,9 +108,6 @@ namespace TextPipeline.Editor.Tests
 
             [MarkupProperty("BadUpper", MarkupDataType.Int)]
             public int BadUpper { get; set; }
-
-            [MarkupProperty("good", MarkupDataType.Int)]
-            public int DuplicateGood { get; set; }
 
             [MarkupProperty("readonly", MarkupDataType.Int)]
             public int ReadOnly => 1;
@@ -108,9 +126,6 @@ namespace TextPipeline.Editor.Tests
             [MarkupMethod("BadUpperMethod")]
             public void BadUpperMethod() { }
 
-            [MarkupMethod("good-call")]
-            public void DuplicateGoodCall() { }
-
             [MarkupMethod("non-void")]
             public int NonVoid() => 0;
 
@@ -122,12 +137,6 @@ namespace TextPipeline.Editor.Tests
 
             [MarkupMethod("ref-param")]
             public void RefParam([MarkupParam("x", MarkupDataType.Int)] ref int x) { }
-
-            [MarkupMethod("dup-param")]
-            public void DupParam(
-                [MarkupParam("x", MarkupDataType.Int)] int a,
-                [MarkupParam("x", MarkupDataType.Int)] int b)
-            { }
 
             [MarkupMethod("mismatch-param")]
             public void MismatchParam([MarkupParam("x", MarkupDataType.Float)] string a) { }
@@ -161,86 +170,53 @@ namespace TextPipeline.Editor.Tests
         public void TearDown() => MarkupRegistry.RegisterMarkups(new[] { typeof(AllTypesAndVisibilitySink).Assembly });
 
         [Test]
-        public void Registry_AllFourDataTypes_Aliases_AndNonPublicAccessors_GetSetAndSnapshot()
+        public void Registry_AliasesShareReadOnlyMetadataAndAccessNonPublicProperties()
         {
-            Assert.That(MarkupRegistry.LookupForType("regall"), Is.EqualTo(typeof(AllTypesAndVisibilitySink)));
-            Assert.That(MarkupRegistry.LookupForType("regall-alias"), Is.EqualTo(typeof(AllTypesAndVisibilitySink)));
-            Assert.That(MarkupRegistry.LookupForType("nonexistent-tag"), Is.Null);
-
+            var declaration = MarkupRegistry.Find("regall");
+            Assert.That(MarkupRegistry.Find("regall-alias"), Is.SameAs(declaration));
+            Assert.That(MarkupRegistry.Find(typeof(AllTypesAndVisibilitySink)), Is.SameAs(declaration));
+            Assert.That(MarkupRegistry.Find("unknown"), Is.Null);
+            Assert.That(declaration.FindProperty("missing"), Is.Null);
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)declaration.Names)[0] = "other");
             var sink = new AllTypesAndVisibilitySink();
-            var snapshot = MarkupInject.Snapshot(sink);
-            Assert.That(snapshot["f"], Is.EqualTo(1.5f));
-            Assert.That(snapshot["i"], Is.EqualTo(7));
-            Assert.That(snapshot["s"], Is.EqualTo("init"));
-            Assert.That(snapshot["b"], Is.EqualTo(true));
-
-            MarkupRegistry.Set(sink, "f", -3.25f);
-            MarkupRegistry.Set(sink, "i", 42);
-            MarkupRegistry.Set(sink, "s", "updated");
-            MarkupRegistry.Set(sink, "b", false);
-
-            Assert.That(MarkupRegistry.Get(sink, "f"), Is.EqualTo(-3.25f));
-            Assert.That(MarkupRegistry.Get(sink, "i"), Is.EqualTo(42));
-            Assert.That(MarkupRegistry.Get(sink, "s"), Is.EqualTo("updated"));
-            Assert.That(MarkupRegistry.Get(sink, "b"), Is.EqualTo(false));
-            Assert.That(sink.ReadPrivateString(), Is.EqualTo("updated"));
-
-            // String setter explicitly supports null assignment.
-            MarkupRegistry.Set(sink, "s", null);
-            Assert.That(MarkupRegistry.Get(sink, "s"), Is.Null);
-        }
-
-        [Test]
-        public void Registry_TypeMismatchSet_AndUnknownPropertyGetOrSet_LogsErrorsSafely()
-        {
-            var sink = new AllTypesAndVisibilitySink();
-
-            LogAssert.Expect(LogType.Error, new Regex("Couldn't find property"));
-            Assert.That(MarkupRegistry.Get(sink, "missing"), Is.Null);
-
-            LogAssert.Expect(LogType.Error, new Regex("No Setter Found"));
-            MarkupRegistry.Set(sink, "missing", 1);
-
-            LogAssert.Expect(LogType.Error, new Regex("type is float"));
-            MarkupRegistry.Set(sink, "f", 10); // int instead of float
-
-            LogAssert.Expect(LogType.Error, new Regex("type is int"));
-            MarkupRegistry.Set(sink, "i", 1.5f);
-
-            LogAssert.Expect(LogType.Error, new Regex("type is string"));
-            MarkupRegistry.Set(sink, "s", 123);
-
-            LogAssert.Expect(LogType.Error, new Regex("type is bool"));
-            MarkupRegistry.Set(sink, "b", "true");
-
-            // Original values remain untouched after rejected sets.
-            Assert.That(sink.FloatVal, Is.EqualTo(1.5f));
-            Assert.That(sink.IntVal, Is.EqualTo(7));
-            Assert.That(sink.ReadPrivateString(), Is.EqualTo("init"));
-            Assert.That(sink.BoolVal, Is.True);
+            var snapshot = MarkupInject.Snapshot(sink, declaration);
+            var names = new[] { "f", "i", "s", "b" };
+            object[] initial = { 1.5f, 7, "init", true };
+            object[] updated = { -3.25f, 42, "updated", false };
+            for (int i = 0; i < names.Length; i++)
+            {
+                var property = declaration.FindProperty(names[i]).Value;
+                Assert.That(snapshot[names[i]], Is.EqualTo(initial[i]));
+                Assert.Throws<InvalidCastException>(() => property.Setter(sink, new object()));
+                Assert.That(property.Getter(sink), Is.EqualTo(initial[i]));
+                property.Setter(sink, updated[i]);
+                Assert.That(property.Getter(sink), Is.EqualTo(updated[i]));
+            }
+            var text = declaration.FindProperty("s").Value;
+            text.Setter(sink, null);
+            Assert.That(text.Getter(sink), Is.Null);
         }
 
         [Test]
         public void Registry_Methods_PrivateZeroArg_UnannotatedParameters_AndInvokeValidation()
         {
-            Assert.That(MarkupRegistry.HasMethod("regall", "priv-zero"), Is.True);
-            Assert.That(MarkupRegistry.HasMethod("regall-alias", "mixed-params"), Is.True);
-            Assert.That(MarkupRegistry.HasMethod("regall", "unknown-method"), Is.False);
-            Assert.That(MarkupRegistry.HasMethod("unknown-tag", "priv-zero"), Is.False);
-
-            // Single-parameter shorthand requires total parameter count == 1 AND [MarkupParam] present.
-            Assert.That(MarkupRegistry.GetSingleParameterName("regall", "priv-zero"), Is.Null);
-            Assert.That(MarkupRegistry.GetSingleParameterName("regall", "mixed-params"), Is.Null);
-            Assert.That(MarkupRegistry.GetSingleParameterName("regall", "raw-single"), Is.Null);
-            Assert.That(MarkupRegistry.GetSingleParameterName("unknown-tag", "priv-zero"), Is.Null);
-
-            // Declared params only include [MarkupParam]-annotated parameters.
-            var declared = MarkupRegistry.LookupForDeclaredParams("regall", "mixed-params");
-            Assert.That(declared.Length, Is.EqualTo(1));
-            Assert.That(declared[0].name, Is.EqualTo("tag"));
-            Assert.That(MarkupRegistry.TryGetParameter("regall", "mixed-params", "tag", out var tagType), Is.True);
-            Assert.That(tagType, Is.EqualTo(MarkupDataType.String));
-            Assert.That(MarkupRegistry.TryGetParameter("regall", "mixed-params", "rawInt", out _), Is.False);
+            var declaration = MarkupRegistry.Find("regall-alias");
+            var zero = declaration.FindMethod("priv-zero").Value;
+            var mixed = declaration.FindMethod("mixed-params").Value;
+            Assert.That(declaration.FindMethod("missing"), Is.Null);
+            Assert.That(zero.SingleParameterName, Is.Null);
+            Assert.That(mixed.SingleParameterName, Is.Null);
+            Assert.That(declaration.FindMethod("raw-single").Value.SingleParameterName, Is.Null);
+            Assert.That(mixed.Parameters.Count, Is.EqualTo(4));
+            Assert.That(mixed.FindParameter("tag").Value.Position, Is.EqualTo(2));
+            Assert.That(mixed.FindParameter("tag").Value.DataType, Is.EqualTo(MarkupDataType.String));
+            Assert.That(mixed.FindParameter("rawInt"), Is.Null);
+            Assert.That(mixed.Parameters[0].DataType, Is.Null);
+            var direct = new AllTypesAndVisibilitySink();
+            Assert.Throws<ArgumentNullException>(() => zero.Invoke(direct, null));
+            Assert.Throws<ArgumentException>(() => zero.Invoke(direct, new object[] { 1 }));
+            mixed.Invoke(direct, new object[] { 12, "refVal", "pos", 77 });
+            Assert.That(direct.LastMixed, Is.EqualTo((12, "refVal", "pos", 77)));
 
             // Execute through full pipeline build to verify private method & unannotated parameter defaults.
             var doc = Bind("<regall:priv-zero><regall-alias:mixed-params(tag:\"hello\")><regall:raw-single>");
@@ -256,18 +232,38 @@ namespace TextPipeline.Editor.Tests
             // SemanticAnalyzer rejects single-value form on unannotated single parameter or multi-param method.
             var rejectedSingle = SemanticAnalyzer.Analyse(SyntaxParser.Parse("<regall:raw-single(5)>"));
             Assert.That(rejectedSingle.Diagnostics.Single().Kind, Is.EqualTo(MarkupParseErrorKind.Contextual));
+        }
 
-            // Direct Invoke validation (positional and named).
-            var direct = new AllTypesAndVisibilitySink();
-            Assert.Throws<ArgumentNullException>(() => MarkupRegistry.Invoke(direct, "priv-zero", (object[])null));
-            Assert.Throws<ArgumentException>(() => MarkupRegistry.Invoke(direct, "priv-zero", new object[] { 1 }));
-            Assert.Throws<ArgumentNullException>(() =>
-                MarkupRegistry.Invoke(direct, "mixed-params", (KeyValuePair<string, object>[])null));
-            Assert.Throws<ArgumentException>(() => MarkupRegistry.Invoke(direct, "mixed-params",
-                new[] { new KeyValuePair<string, object>("rawInt", 5) }));
+        [Test]
+        public void Registry_ConflictsRejectWholeBatchAndPreservePublishedDeclarations()
+        {
+            var original = MarkupRegistry.Find("regall");
+            var batches = new[]
+            {
+                new SyntheticAssembly(false, typeof(DuplicateMarkupSinkA<int>), typeof(DuplicateMarkupSinkB<int>)),
+                new SyntheticAssembly(false, typeof(DuplicatePropertySink<int>)),
+                new SyntheticAssembly(false, typeof(DuplicateMethodSink<int>)),
+                new SyntheticAssembly(false, typeof(DuplicateParameterSink<int>))
+            };
+            foreach (var batch in batches)
+            {
+                Assert.Throws<InvalidOperationException>(() => MarkupRegistry.RegisterMarkups(new[] { batch }));
+                Assert.That(MarkupRegistry.Find("regall"), Is.SameAs(original));
+                Assert.That(MarkupRegistry.Find("dup-tag"), Is.Null);
+            }
+        }
 
-            MarkupRegistry.Invoke(direct, "mixed-params", new object[] { 12, "refVal", "pos", 77 });
-            Assert.That(direct.LastMixed, Is.EqualTo((12, "refVal", "pos", 77)));
+        [Test]
+        public void ExistingDocument_BuildsPropertiesAndMethodsAfterRegistryIsCleared()
+        {
+            var doc = Bind("<regall>A</regall><regall:priv-zero>");
+            MarkupRegistry.RegisterMarkups(Array.Empty<Assembly>());
+            using var plan = ExecutionPlanBuilder.Build(doc);
+            var units = plan[ExecutionMode.Persistence];
+            var sink = (AllTypesAndVisibilitySink)units[0].Sink;
+            Assert.That(((TextSegment)units[0]).Config["i"], Is.EqualTo(7));
+            new ExecutionStage(ExecutionMode.Persistence, units).Tick(0f);
+            Assert.That(sink.ZeroCalls, Is.EqualTo(1));
         }
 
         [Test]
@@ -279,37 +275,27 @@ namespace TextPipeline.Editor.Tests
             var invalidDefsAsm = new SyntheticAssembly(
                 throwTypeLoad: false,
                 typeof(InvalidMarkupNameSink<int>),
-                typeof(DuplicateMarkupSinkA<int>),
-                typeof(DuplicateMarkupSinkB<int>),
                 typeof(InvalidMembersSink<int>));
 
-            // Expect 2 invalid markup names + 1 duplicate markup name + 5 invalid properties + 8 invalid methods = 16 errors.
-            for (int i = 0; i < 16; i++)
+            // Two invalid names, four invalid properties and six invalid methods.
+            for (int i = 0; i < 12; i++)
                 LogAssert.Expect(LogType.Error, new Regex("Invalid|\\[Markup"));
 
             MarkupRegistry.RegisterMarkups(new Assembly[] { null, dynamicAsm, faultyLoaderAsm, invalidDefsAsm });
 
-            // Faulty assembly's loadable non-null type still registered.
-            Assert.That(MarkupRegistry.LookupForType("regall"), Is.EqualTo(typeof(AllTypesAndVisibilitySink)));
-            // First duplicate tag owner wins.
-            Assert.That(MarkupRegistry.LookupForType("dup-tag"), Is.EqualTo(typeof(DuplicateMarkupSinkA<int>)));
-            // Invalid markup names were rejected.
-            Assert.That(MarkupRegistry.LookupForType("UpperInvalid"), Is.Null);
-            Assert.That(MarkupRegistry.LookupForType("9digitbad"), Is.Null);
-
-            // Valid siblings on InvalidMembersSink<int> remain operational despite invalid members on the same class.
-            Assert.That(MarkupRegistry.LookupForType("partial-valid"), Is.EqualTo(typeof(InvalidMembersSink<int>)));
-            Assert.That(MarkupRegistry.LookupForDeclaredProperties("partial-valid").Select(p => p.name),
-                Is.EqualTo(new[] { "good" }));
-            Assert.That(MarkupRegistry.HasMethod("partial-valid", "good-call"), Is.True);
-            Assert.That(MarkupRegistry.HasMethod("partial-valid", "non-void"), Is.False);
-
-            var partialInstance = new InvalidMembersSink<int>();
-            MarkupRegistry.Set(partialInstance, "good", 88);
-            Assert.That(MarkupRegistry.Get(partialInstance, "good"), Is.EqualTo(88));
-            MarkupRegistry.Invoke(partialInstance, "good-call",
-                new[] { new KeyValuePair<string, object>("v", 55) });
-            Assert.That(partialInstance.LastGoodCall, Is.EqualTo(55));
+            Assert.That(MarkupRegistry.Find("regall").SinkType, Is.EqualTo(typeof(AllTypesAndVisibilitySink)));
+            Assert.That(MarkupRegistry.Find("UpperInvalid"), Is.Null);
+            Assert.That(MarkupRegistry.Find("9digitbad"), Is.Null);
+            var partial = MarkupRegistry.Find("partial-valid");
+            Assert.That(partial.SinkType, Is.EqualTo(typeof(InvalidMembersSink<int>)));
+            Assert.That(partial.Properties.Select(p => p.Name), Is.EqualTo(new[] { "good" }));
+            Assert.That(partial.FindMethod("non-void"), Is.Null);
+            var sink = new InvalidMembersSink<int>();
+            var good = partial.FindProperty("good").Value;
+            good.Setter(sink, 88);
+            Assert.That(good.Getter(sink), Is.EqualTo(88));
+            partial.FindMethod("good-call").Value.Invoke(sink, new object[] { 55 });
+            Assert.That(sink.LastGoodCall, Is.EqualTo(55));
         }
 
         [Test]

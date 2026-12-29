@@ -23,17 +23,23 @@ namespace TextPipeline.Postprocess
     /// <summary>Only valid registered operations have a binding. Values are already converted.</summary>
     public sealed class MarkupBinding
     {
-        public Type SinkType { get; }
+        public MarkupDeclaration Declaration { get; }
+        public Type SinkType => Declaration.SinkType;
+        public MarkupDeclaration.Method? Method { get; }
+        internal object[] Arguments { get; }
         public int ScopeNum { get; }
         public ExecutionMode Mode { get; }
         public IReadOnlyList<KeyValuePair<string, object>> Values { get; }
 
-        internal MarkupBinding(Type sinkType, int scope, ExecutionMode mode, KeyValuePair<string, object>[] values)
+        internal MarkupBinding(MarkupDeclaration declaration, int scope, ExecutionMode mode,
+            KeyValuePair<string, object>[] values, MarkupDeclaration.Method? method, object[] arguments)
         {
-            SinkType = sinkType;
+            Declaration = declaration;
+            Method = method;
+            Arguments = arguments;
             ScopeNum = scope;
             Mode = mode;
-            Values = Array.AsReadOnly(values);
+            Values = values == null ? Array.Empty<KeyValuePair<string, object>>() : Array.AsReadOnly(values);
         }
     }
 

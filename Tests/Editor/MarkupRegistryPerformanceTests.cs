@@ -54,11 +54,12 @@ namespace TextPipeline.Editor.Tests
             var sink = new BenchmarkSink();
             var property = typeof(BenchmarkSink).GetProperty(nameof(BenchmarkSink.Speed));
             Assert.That(property, Is.Not.Null);
-            Assert.That((float)MarkupRegistry.Get(sink, "speed"), Is.EqualTo(sink.Speed));
+            var getter = MarkupRegistry.Find(typeof(BenchmarkSink)).FindProperty("speed").Value.Getter;
+            Assert.That((float)getter(sink), Is.EqualTo(sink.Speed));
 
             Report("property get / direct", () => _observed = sink.Speed);
             Report("property get / PropertyInfo.GetValue", () => _observed = (float)property.GetValue(sink));
-            Report("property get / MarkupRegistry.Get", () => _observed = (float)MarkupRegistry.Get(sink, "speed"));
+            Report("property get / compiled getter", () => _observed = (float)getter(sink));
             Assert.That(_observed, Is.EqualTo(sink.Speed));
         }
 
@@ -74,13 +75,14 @@ namespace TextPipeline.Editor.Tests
             Report("property set / direct", () => sink.Speed = value);
             Report("property set / PropertyInfo.SetValue, preboxed", () => property.SetValue(sink, boxedValue));
             Report("property set / PropertyInfo.SetValue, box each call", () => property.SetValue(sink, value));
-            Report("property set / MarkupRegistry.Set, preboxed", () => MarkupRegistry.Set(sink, "speed", boxedValue));
-            Report("property set / MarkupRegistry.Set, box each call", () => MarkupRegistry.Set(sink, "speed", value));
+            var setter = MarkupRegistry.Find(typeof(BenchmarkSink)).FindProperty("speed").Value.Setter;
+            Report("property set / compiled setter, preboxed", () => setter(sink, boxedValue));
+            Report("property set / compiled setter, box each call", () => setter(sink, value));
             Assert.That(sink.Speed, Is.EqualTo(value));
         }
 
         [Test]
-        public void MethodInvoke_ReportsArgumentAndNamedLookupAllocations()
+        public void MethodInvoke_ReportsArgumentAllocations()
         {
             var sink = new BenchmarkSink();
             var method = typeof(BenchmarkSink).GetMethod(nameof(BenchmarkSink.Delay));
@@ -88,17 +90,13 @@ namespace TextPipeline.Editor.Tests
             const float value = 0.75f;
             object boxedValue = value;
             var arguments = new[] { boxedValue };
-            var namedArguments = new[]
-                { new System.Collections.Generic.KeyValuePair<string, object>("seconds", boxedValue) };
+            var delay = MarkupRegistry.Find(typeof(BenchmarkSink)).FindMethod("delay").Value;
 
             Report("method invoke / direct", () => sink.Delay(value));
             Report("method invoke / MethodInfo.Invoke, reused arguments", () => method.Invoke(sink, arguments));
-            Report("method invoke / MarkupRegistry.Invoke, reused arguments",
-                () => MarkupRegistry.Invoke(sink, "delay", arguments));
-            Report("method invoke / MarkupRegistry.Invoke, new boxed arguments", () =>
-                MarkupRegistry.Invoke(sink, "delay", new object[] { value }));
-            Report("method invoke / MarkupRegistry.Invoke, named arguments", () =>
-                MarkupRegistry.Invoke(sink, "delay", namedArguments));
+            Report("method invoke / declaration, reused arguments", () => delay.Invoke(sink, arguments));
+            Report("method invoke / declaration, new boxed arguments", () =>
+                delay.Invoke(sink, new object[] { value }));
             Assert.That(sink.LastDelay, Is.EqualTo(value));
         }
 

@@ -142,7 +142,7 @@ namespace TextPipeline.Editor.Tests
             Assert.That(markerBinding, Is.Not.Null);
             Assert.That(markerBinding.ScopeNum, Is.EqualTo(3));
             Assert.That(markerBinding.Mode, Is.EqualTo(ExecutionMode.Disappearance));
-            Assert.That(markerBinding.Values.Single().Value, Is.EqualTo(-4));
+            Assert.That(markerBinding.Arguments.Single(), Is.EqualTo(-4));
         }
 
         [Test]

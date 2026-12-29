@@ -106,9 +106,9 @@ flowchart TD
 
 ### 3.2　SemanticAnalyzer 与 SemanticModel
 
-**当前**　`SemanticAnalyzer` 在语法树建成后检查标签归属、属性、参数、作用域和默认值。已转换的输入保存在 `MarkupBinding.Values` 中。执行阶段仍要按名称整理方法参数。
+**重构前**　`SemanticAnalyzer` 在语法树建成后检查标签归属、属性、参数、作用域和默认值。已转换的输入保存在 `MarkupBinding.Values` 中。Build 仍要按名称整理方法参数。
 
-**后续**　沿用按节点定位绑定的 `SemanticModel`，补充已验证的调用目标和参数位置。每个输入值只转换一次。`allowDefault = false` 仍要求当前标签明确提供非默认值，外层继承不能补足。
+**重构后**　`SemanticModel` 按节点保存本次分析使用的声明。方法绑定保存方法声明和按 CLR 形参顺序补齐默认值的 `object[]`。块绑定只保存显式属性覆盖项。每个输入值只转换一次。`allowDefault = false` 仍要求当前标签明确提供非默认值，外层继承不能补足。
 
 **先判断归属，再校验契约。** 未注册标签自身的起止标记或单标记原文放行，不报告未注册错误，内部标签继续解析。只注册 wave 时，`<unknown><wave>Hello</wave></unknown>` 的正式文本为 `<unknown>Hello</unknown>`，Wave 只作用于 Hello。
 
@@ -132,9 +132,9 @@ flowchart TD
 
 ### 4.1　MarkupRegistry → Semantic 与 Contracts
 
-**当前**　语法扫描独立于注册表。`MarkupRegistry` 提供语义查询、属性访问和方法调用，允许多个标签映射到同一具体类型。输入值已经转换，后续重点是减少名称查找、调用参数重排和段快照。详见[注册与语义绑定优化方案](registry-refactor-plan.md)。
+语法扫描独立于注册表。声明结构、方法参数和实例初值的处理详见[注册与语义绑定优化方案](registry-refactor-plan.md)。
 
-**重构后**　语义层查询注册契约，提前绑定属性和方法参数。语法层保留原始标签名用于配对和诊断，实例匹配使用 `(Type, Scope, Mode)`。已绑定的方法与参数交给 MethodSegment。
+**重构后**　Registry 仅提供按标签名或 Sink 类型查询 `MarkupDeclaration` 的入口。别名共享声明，成员在声明内部按数组查找，重名冲突直接报错。一次分析使用同一批只读声明，重新注册不影响已有绑定。语法层保留原始标签名用于配对和诊断，实例匹配使用 `(Type, Scope, Mode)`。
 
 ### 4.2　MarkupInject 与 TextSegment → Contracts 与 Execution
 
@@ -142,7 +142,7 @@ flowchart TD
 
 **同步与协程路径的区别。** `TextSegment.cs` 第 54–80 行的同步回调返回时恢复原值。第 102–109、134–201 行的协程则在每次 `MoveNext` 结束时保存修改到该次调用的私有字典，再恢复共享 Sink。再调一次 `DoEffect` 会从原段配置重新开始。`WaveSink.cs` 第 32–37 行在协程内逐帧调用同步重载，`Apply` 修改的 `Speed` 无法保留到下一帧。
 
-**重构后**　每个正文段读取固定 Config，方法段使用预绑定参数。Sink 自行维护业务状态。移除执行时的属性反复注入、快照恢复以及 `ScopedSegmentEnumerator` 对 `MoveNext()` 的拦截。
+**重构后**　Build 创建 Sink 实例后，通过绑定声明中的 Getter 读取实例初值，再按相同实例键继承最近外层配置，最后应用当前块的显式覆盖。每个正文段读取固定 Config。方法段绑定实例并使用已排好序的参数。Build 和执行阶段都不再查询 Registry。Sink 自行维护业务状态，执行时无需反复注入和恢复属性。
 
 保留 `TextSegmentSchedulingTests` 的交错隔离断言。段 A 从速度 2 加速到 3，跨帧后当前速度仍为 3，标签配置仍为 2，段 B 仍为 5。刷新文本后段 A 重新从 2 开始。
 

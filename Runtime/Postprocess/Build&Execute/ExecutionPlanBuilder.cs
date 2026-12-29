@@ -49,7 +49,7 @@ namespace TextPipeline.Postprocess
                 else if (child is SingleMarkerNode marker && binding != null)
                 {
                     var target = new Receiver(binding, binding.Mode, depth + 1, null);
-                    Add(new Route(target, _sourceOrder++, _document.GetRange(marker), marker.MethodName));
+                    Add(new Route(target, _sourceOrder++, _document.GetRange(marker)));
                 }
                 else
                 {
@@ -87,7 +87,7 @@ namespace TextPipeline.Postprocess
 
             int order = _sourceOrder++;
             foreach (var receiver in _active.Values)
-                Add(new Route(receiver, order, range, null));
+                Add(new Route(receiver, order, range));
         }
 
         private void Add(Route route)
@@ -114,15 +114,15 @@ namespace TextPipeline.Postprocess
                     if (!stages.TryGetValue(target.Mode, out var units))
                         stages.Add(target.Mode, units = new List<IExecutionUnit>());
 
-                    if (route.Method != null)
+                    if (binding.Method is MarkupDeclaration.Method method)
                     {
-                        var invoke = MarkupRegistry.BindMethod(sink, route.Method, binding.Values);
+                        Action invoke = () => method.Invoke(sink, binding.Arguments);
                         units.Add(new MethodSegment(sink, route.Range.StartIndex, route.SourceOrder, invoke));
                     }
                     else
                     {
                         if (!defaults.TryGetValue(sink, out var initial))
-                            defaults.Add(sink, initial = MarkupInject.Snapshot(sink));
+                            defaults.Add(sink, initial = MarkupInject.Snapshot(sink, binding.Declaration));
                         units.Add(new TextSegment(sink, route.SourceOrder, target.Resolve(initial), route.Range));
                     }
                 }
@@ -169,14 +169,12 @@ namespace TextPipeline.Postprocess
             internal readonly Receiver Target;
             internal readonly int SourceOrder;
             internal readonly TextInfoRange Range;
-            internal readonly string Method;
 
-            internal Route(Receiver target, int sourceOrder, TextInfoRange range, string method)
+            internal Route(Receiver target, int sourceOrder, TextInfoRange range)
             {
                 Target = target;
                 SourceOrder = sourceOrder;
                 Range = range;
-                Method = method;
             }
         }
     }

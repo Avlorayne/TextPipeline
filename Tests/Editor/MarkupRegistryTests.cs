@@ -1,5 +1,4 @@
 using NUnit.Framework;
-using System.Collections.Generic;
 using TextPipeline.Postprocess;
 
 namespace TextPipeline.Editor.Tests
@@ -14,13 +13,11 @@ namespace TextPipeline.Editor.Tests
 
             public float LastDelay { get; private set; }
 
-
             [MarkupMethod("delay")]
             public void Delay([MarkupParam("seconds", MarkupDataType.Float, false)] float seconds)
             {
                 LastDelay = seconds;
             }
-
         }
 
         [SetUp]
@@ -30,48 +27,43 @@ namespace TextPipeline.Editor.Tests
         }
 
         [Test]
-        public void RegisterMarkups_TemplateClass_ExposesRegisteredMetadataThroughLookupApi()
+        public void Declaration_ExposesRegisteredMetadata()
         {
-            Assert.That(MarkupRegistry.LookupForType("type"), Is.EqualTo(typeof(TextTyper)));
-            Assert.That(MarkupRegistry.TryGetProperty("type", "speed", out var propertyType), Is.True);
-            Assert.That(propertyType, Is.EqualTo(MarkupDataType.Float));
-            Assert.That(MarkupRegistry.LookupForDeclaredProperties("type"), Has.Length.EqualTo(1));
-            Assert.That(MarkupRegistry.LookupForDeclaredProperties("type")[0].name, Is.EqualTo("speed"));
-            Assert.That(MarkupRegistry.LookupForDeclaredProperties("type")[0].allowDefault, Is.True);
-
-            Assert.That(MarkupRegistry.HasMethod("type", "delay"), Is.True);
-
-            Assert.That(MarkupRegistry.TryGetParameter("type", "delay", "seconds", out var parameterType), Is.True);
-            Assert.That(parameterType, Is.EqualTo(MarkupDataType.Float));
-            Assert.That(MarkupRegistry.LookupForDeclaredParams("type", "delay"), Has.Length.EqualTo(1));
-            Assert.That(MarkupRegistry.LookupForDeclaredParams("type", "delay")[0].name,
-                Is.EqualTo("seconds"));
-            Assert.That(MarkupRegistry.LookupForDeclaredParams("type", "delay")[0].allowDefault, Is.False);
-            Assert.That(MarkupRegistry.GetSingleParameterName("type", "delay"), Is.EqualTo("seconds"));
+            var declaration = MarkupRegistry.Find("type");
+            Assert.That(declaration.SinkType, Is.EqualTo(typeof(TextTyper)));
+            Assert.That(declaration.Properties.Count, Is.EqualTo(1));
+            var speed = declaration.FindProperty("speed").Value;
+            Assert.That(speed.DataType, Is.EqualTo(MarkupDataType.Float));
+            Assert.That(speed.AllowDefault, Is.True);
+            var delay = declaration.FindMethod("delay").Value;
+            Assert.That(delay.SingleParameterName, Is.EqualTo("seconds"));
+            var seconds = delay.FindParameter("seconds").Value;
+            Assert.That(seconds.DataType, Is.EqualTo(MarkupDataType.Float));
+            Assert.That(seconds.AllowDefault, Is.False);
         }
 
         [Test]
-        public void CachedDelegates_GetSetAndInvokeByName()
+        public void CachedDelegates_GetSetAndInvoke()
         {
             var sink = new TextTyper();
-            Assert.That(MarkupRegistry.Get(sink, "speed"), Is.EqualTo(0.15f));
-            MarkupRegistry.Set(sink, "speed", 0.5f);
+            var declaration = MarkupRegistry.Find(typeof(TextTyper));
+            var speed = declaration.FindProperty("speed").Value;
+            Assert.That(speed.Getter(sink), Is.EqualTo(0.15f));
+            speed.Setter(sink, 0.5f);
             Assert.That(sink.Speed, Is.EqualTo(0.5f));
-
-            MarkupRegistry.Invoke(sink, "delay", new[]
-            {
-                new KeyValuePair<string, object>("seconds", 1.25f)
-            });
+            declaration.FindMethod("delay").Value.Invoke(sink, new object[] { 1.25f });
             Assert.That(sink.LastDelay, Is.EqualTo(1.25f));
         }
 
         [Test]
-        public void RegisterMarkups_RepeatedRegistrationOfTheSameAssembly_ReplacesAllLookupTables()
+        public void RepeatedRegistration_ReplacesBatchWithoutDuplicatingMembers()
         {
-            Assert.DoesNotThrow(() =>
-                MarkupRegistry.RegisterMarkups(new[] { typeof(TextTyper).Assembly }));
-
-            Assert.That(MarkupRegistry.LookupForProperties(typeof(TextTyper)), Has.Length.EqualTo(1));
+            var previous = MarkupRegistry.Find("type");
+            var assembly = typeof(TextTyper).Assembly;
+            MarkupRegistry.RegisterMarkups(new[] { assembly, assembly });
+            var current = MarkupRegistry.Find(typeof(TextTyper));
+            Assert.That(current, Is.Not.SameAs(previous));
+            Assert.That(current.Properties.Count, Is.EqualTo(1));
         }
     }
 }

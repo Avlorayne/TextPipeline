@@ -142,8 +142,8 @@ namespace TextPipeline.Editor.Tests
             var markers = model.Tree.Root.Children.OfType<SingleMarkerNode>().ToArray();
             Assert.That(markers.Select(m => model.GetSpan(m).ToString()), Is.EqualTo(new[] { "[1,1)", "[1,1)" }));
             Assert.That(model.GetBinding(markers[0]).ScopeNum, Is.EqualTo(7));
-            Assert.That(model.GetBinding(markers[0]).Values.Single().Key, Is.EqualTo("duration"));
-            Assert.That(markers.Select(m => model.GetBinding(m).Values.Single().Value), Is.EqualTo(new[] { 0.5f, 2f }));
+            Assert.That(model.GetBinding(markers[0]).Method.Value.SingleParameterName, Is.EqualTo("duration"));
+            Assert.That(markers.Select(m => model.GetBinding(m).Arguments.Single()), Is.EqualTo(new[] { 0.5f, 2f }));
         }
 
         [Test]
@@ -280,11 +280,25 @@ namespace TextPipeline.Editor.Tests
         }
 
         [Test]
+        public void Analyse_OrdersNamedArgumentsAndKeepsEachCallIndependent()
+        {
+            var model = Analyse("<wave:play(loop:true,clip:\"demo\")><wave:play(clip:\"next\")>");
+            Assert.That(model.Diagnostics, Is.Empty);
+            var markers = model.Tree.Root.Children.OfType<SingleMarkerNode>().ToArray();
+            var first = model.GetBinding(markers[0]);
+            var second = model.GetBinding(markers[1]);
+            Assert.That(first.Arguments, Is.EqualTo(new object[] { "demo", true }));
+            Assert.That(second.Arguments, Is.EqualTo(new object[] { "next", false }));
+            Assert.That(first.Arguments, Is.Not.SameAs(second.Arguments));
+            Assert.That(first.Values, Is.Empty);
+        }
+
+        [Test]
         public void Registry_ExposesDistinctIntegerAndFloatTypes()
         {
-            Assert.That(MarkupRegistry.TryGetProperty("required", "count", out var integerType), Is.True);
+            var integerType = MarkupRegistry.Find("required").FindProperty("count").Value.DataType;
             Assert.That(integerType, Is.EqualTo(MarkupDataType.Int));
-            Assert.That(MarkupRegistry.TryGetProperty("wave", "speed", out var floatType), Is.True);
+            var floatType = MarkupRegistry.Find("wave").FindProperty("speed").Value.DataType;
             Assert.That(floatType, Is.EqualTo(MarkupDataType.Float));
         }
 
