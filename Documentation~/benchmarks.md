@@ -1,20 +1,20 @@
-# MarkupRegistry 与解析层性能基准
+# 性能与 GC 基准报告
 
-第 1 至 5 节记录注册表基准。第 6 节记录解析器重构前后的独立 Mono 对照。第 7 节介绍可以在 Unity EditMode 复跑的解析层分阶段测试。
+本报告汇总了 **Text Pipeline** 在注册表、语法/语义解析、文法探针、PlayMode 完整文本更新以及 Windows Player 构建中的实测数据与复测方法。
 
-测试源码见 [MarkupRegistryPerformanceTests.cs](../Tests/Editor/MarkupRegistryPerformanceTests.cs)（`[Category("Performance")]`）。当前测试对比直接调用、反射和声明中的编译委托，分别测量装箱、参数数组复用和注册表重建的耗时与托管内存分配。下文涉及旧版命名调用的结果仅供历史对照。
+> **数据口径提示**：第 4 节为 **1.x 重构前**旧版 Registry API 的历史基线，不能直接用于估算 2.0.0 `MarkupDeclaration` 委托路径的性能；第 6 节为独立 Mono 进程对照；第 7–13 节标注了各自对应的环境与实现阶段。所有基准均不含后续帧的 Canvas 重建与 GPU 绘制。
 
-## 1. 如何复测
+## 1. 复测入口
 
 ### 方式一：Unity Test Runner
 
-1. 打开 **Window > General > Test Runner**，切换到 **EditMode**。
-2. 搜索 `TextPipeline.Editor.Tests.MarkupRegistryPerformanceTests` 并运行。
-3. 选中各用例查看输出日志。每行包含 `ns/op`、`B/op` 与 `allocations/op`，字节数不可用时显示 `N/A`。
+1. 打开 **Window > General > Test Runner**。
+2. 在 **EditMode** 中运行 `MarkupRegistryPerformanceTests`、`SyntaxPerformanceTests` 或 `ExecutorPerformanceTests`；在 **PlayMode** 中运行 `TextUpdatePerformanceTests`。
+3. 在用例 `<output>` 或 `Editor.log` 中搜索对应日志标记（`[SyntaxPerf]`、`[UpdatePerf]`、`[UpdatePair]`）。
 
 ### 方式二：PowerShell 批处理
 
-关闭占用项目的 Editor（或使用临时项目副本）以避免锁冲突：
+关闭占用工程的 Editor（或使用临时项目副本）以避免锁冲突：
 
 ```powershell
 $unityExe = '<Path-To-Unity-2022.3>\Editor\Unity.exe'
@@ -28,107 +28,91 @@ $log = Join-Path $project 'MarkupRegistryPerformance.log'
     -testResults $result -logFile $log
 ```
 
-> **注意**：**不要**在命令行末尾加 `-quit`（否则会在导入完成后直接退出而不运行测试）。完成后查看结果 XML 中各 `<test-case>` 的 `<output>`。
+> **不要**在命令行末尾加 `-quit`（否则会在资产导入完成后直接退出而不运行测试）。
 
 ## 2. 测量方法论
 
-- **预热**：每个热路径先执行 `1000` 次预热（注册表重建预热 `1` 次）。
-- **计时窗口**：使用 `Stopwatch` 连续调用 `100000` 次，重复 `5` 组（注册表重建每组 `1` 次），每组前执行 `GC.Collect()`，取 `ns/op` 中位数。
-- **GC 分配窗口（独立采样）**：每组调用 `1000` 次（注册表重建 `1` 次），重复 `5` 组，使用 `ProfilerRecorder` 采集当前线程的 `GC.Alloc`，避免 Profiler 记录开销污染耗时数据：
+- **注册表基准（`MarkupRegistryPerformanceTests`）**：热路径预热 `1000` 次（重建预热 `1` 次）；计时窗口用 `Stopwatch` 连续调用 `100000` 次，重复 `5` 组（重建每组 `1` 次），每组前 `GC.Collect()` 取 `ns/op` 中位数；GC 分配窗口独立运行（每组 `1000` 次，重建 `1` 次，重复 `5` 组），使用 `ProfilerRecorder` 采集当前线程 `GC.Alloc`。
+- **解析层基准（`SyntaxPerformanceTests`）**：共用 [PerformanceSampler.cs](../Tests/Editor/Performance/PerformanceSampler.cs) 分离计时与 `GC.Alloc` 采样；每阶段预热 `5` 次、采 `5` 组，不强制 GC。
+- **有效性自检**：显式装箱必须产生分配事件；字节数优先使用通过 `16 KiB` 数组校准的线程累计分配计数器，否则仅在 `recorder.UnitType == Bytes` 时采用 `sample.Value`，其余情况输出 `N/A`。
 
 ```csharp
 using var recorder = ProfilerRecorder.StartNew(
     ProfilerCategory.Internal, "GC.Alloc", 1,
     ProfilerRecorderOptions.SumAllSamplesInFrame |
     ProfilerRecorderOptions.CollectOnlyOnCurrentThread);
-// 在此执行被测循环
+// 执行被测循环
 recorder.Stop();
 if (recorder.Count > 0)
 {
     var sample = recorder.GetSample(0);
-    // sample.Count 为分配事件数。解释 sample.Value 之前必须检查 recorder.UnitType。
+    // sample.Count 为分配事件数；解释 sample.Value 前须检查 recorder.UnitType。
 }
 ```
 
-- **有效性自检**：显式装箱必须产生分配事件。字节数优先使用通过 16 KiB 数组校准的当前线程累计分配计数器。若校准失败，仅在记录器单位为 `Bytes` 时使用 `sample.Value`。其余情况显示 `N/A`。
-- **口径说明**：`GC.Alloc` 记录的是托管分配量，不等同于 GC 停顿时间；`0 B/op` 也不代表没有 CPU 开销。参考 Unity 文档：[ProfilerRecorder.StartNew](https://docs.unity3d.com/cn/2022.3/ScriptReference/Unity.Profiling.ProfilerRecorder.StartNew.html)、[SumAllSamplesInFrame](https://docs.unity3d.com/cn/2021.3/ScriptReference/Unity.Profiling.ProfilerRecorderOptions.SumAllSamplesInFrame.html)。
+> 参考：[ProfilerRecorder.StartNew](https://docs.unity3d.com/cn/2022.3/ScriptReference/Unity.Profiling.ProfilerRecorder.StartNew.html)、[SumAllSamplesInFrame](https://docs.unity3d.com/cn/2021.3/ScriptReference/Unity.Profiling.ProfilerRecorderOptions.SumAllSamplesInFrame.html)。
 
 ## 3. 测量踩坑记录
 
-1. **`GC.GetAllocatedBytesForCurrentThread()` 失真**：在本项目 Unity 2022.3 Editor Mono 下，它连显式装箱都返回 `0 B`，不能作为零分配依据。
-2. **`Profiler.GetMonoUsedSizeLong()` 差值失真**：它反映堆净增长而非窗口内累计分配量（长窗口显式装箱仅显示约 `9 B/次`，短窗口为 `0 B`）。
-3. **批处理加 `-quit` 导致跳过测试**：导入完成后即退出且无 XML 输出，移除 `-quit` 后恢复正常。
-4. **计数与单位**：`GC.Alloc` 的 `sample.Count` 可统计分配事件。旧版基准将 `sample.Value` 直接当成字节数，显式装箱产生正值只能证明发生了事件，无法证明单位正确。下表撤回未经验证的字节数。
+1. **`GC.GetAllocatedBytesForCurrentThread()` 在 Unity 2022.3 Editor Mono 下失真**：连显式装箱都返回 `0 B`，不能作为零分配依据。
+2. **`Profiler.GetMonoUsedSizeLong()` 差值失真**：反映堆净增长而非窗口内累计分配量（长窗口显式装箱仅显示约 `9 B/次`，短窗口为 `0 B`）。
+3. **批处理加 `-quit` 会跳过测试**：移除 `-quit` 后恢复正常。
+4. **`GC.Alloc` 计数与单位**：`sample.Count` 可可靠统计分配事件数；`sample.Value` 在未校验 `UnitType` 时可能为 `TimeNanoseconds`，不能直接当作字节数。下表已撤回未经验证的字节数。
 
-## 4. 历史实测基线
+## 4. 历史基线：重构前 Registry API（1.x）
 
-> **历史基准**　下表测量重构前的 Registry API。新版改为直接调用声明中的委托，不能沿用旧接口的数据估算收益。测试环境为 Unity `2022.3.62f3c1`、Windows、EditMode Mono，数值为 `5` 组采样的中位数。
+> **历史数据**：下表测量 1.x 旧版 Registry API（`Get` / `Set` / `Invoke`）。2.0.0 已改为直接调用 `MarkupDeclaration` 中的编译委托，仅供参考对照。环境：Unity `2022.3.62f3c1`、Windows、EditMode Mono，`5` 组中位数。
 
 | 操作 | ns/op | 分配次数/op |
 | --- | ---: | ---: |
 | `float` 直接传参 | 5.9 | 0 |
 | 每次装箱再拆箱 | 33.5 | 1 |
 | `PropertyInfo.GetValue` 读取 `float` | 44.6 | 1 |
-| `MarkupRegistry.Get` 读取 `float` | 292.4 | 1 |
+| `MarkupRegistry.Get` 读取 `float`（1.x） | 292.4 | 1 |
 | `PropertyInfo.SetValue`，参数已装箱 | 643.5 | 1 |
 | `PropertyInfo.SetValue`，每次装箱 | 706.5 | 2 |
-| `MarkupRegistry.Set`，参数已装箱 | 248.4 | 0 |
-| `MarkupRegistry.Set`，每次装箱 | 308.3 | 1 |
+| `MarkupRegistry.Set`，参数已装箱（1.x） | 248.4 | 0 |
+| `MarkupRegistry.Set`，每次装箱（1.x） | 308.3 | 1 |
 | `MethodInfo.Invoke`，复用参数数组 | 505.7 | 0 |
-| `MarkupRegistry.Invoke`，复用参数数组 | 443.4 | 0 |
-| `MarkupRegistry.Invoke`，每次新建并装箱参数 | 574.5 | 2 |
-| `MarkupRegistry.Invoke`，命名参数 | 963.9 | 2 |
+| `MarkupRegistry.Invoke`，复用参数数组（1.x） | 443.4 | 0 |
+| `MarkupRegistry.Invoke`，每次新建并装箱参数（1.x） | 574.5 | 2 |
+| `MarkupRegistry.Invoke`，命名参数（1.x） | 963.9 | 2 |
 
-重建测试程序集的注册表约需 `6.4 ms`，产生约 `5070` 次分配。实际游戏项目的程序集规模会影响启动成本。
+重建测试程序集注册表约 `6.4 ms`、约 `5070` 次分配（启动成本随目标项目程序集规模变化）。
 
-## 5. 结论与工程指导
+## 5. 注册表工程结论
 
-1. **`MarkupRegistry.Set` 预装箱路径无逐次分配**，且显著快于 `PropertyInfo.SetValue`。调用侧直接传入未装箱 `float` 会产生一次装箱分配。
-2. **`MarkupRegistry.Get` 返回 `object`**，读取值类型时仍会装箱；在当前 EditMode Mono 下还包含类型分表字典查找开销。
-3. **`MarkupRegistry.Invoke` 位置重载复用 `object[]` 无逐次分配**。命名参数重载会解析并新建参数数组，实测每次调用产生 2 次分配。
-4. **评估边界**：Editor 与 Player、Mono 与 IL2CPP 的 JIT/AOT 表现差异显著（参见 [Unity 2022.3 内存分析文档](https://docs.unity3d.com/cn/2022.3/Manual/ProfilerMemory.html)）。如项目对热路径或启动时间敏感，应在目标设备构建中基于真实程序集规模重新采样。
+1. **属性读写**：预装箱写入无逐次分配；读取返回 `object`，值类型仍会产生一次装箱。
+2. **方法调用**：语义分析期预绑定完整 CLR 位置参数数组并在 Build / 执行期复用，避免了每次调用按名解析与新建数组。
+3. **评估边界**：Editor 与 Player、Mono 与 IL2CPP 的 JIT/AOT 差异显著（参见 [Unity 2022.3 内存分析文档](https://docs.unity3d.com/cn/2022.3/Manual/ProfilerMemory.html)）；敏感项目应在目标设备构建中复测。
 
-## 6. 语法层重构前后的 Analyse
+## 6. 语法层重构前后对照（独立 Mono）
 
-对照包提交 `209bdcf` 和重构后的工作区。使用 Unity 2022.3.62f3c1 随附的 Roslyn 和独立 Mono 进程，两组均采用工程 Editor 编译参数。仅注册一个无属性的 wave 标签，提前构造一对一的 `TMP_TextInfo` 输入，每个字符的 `stringLength` 为 1。每组先预热 10 次，再测 5 轮，每轮 60 次，分别取每次耗时和当前线程托管分配的中位数。使用 `Stopwatch` 和 `GC.GetAllocatedBytesForCurrentThread()`。
+对照包提交 `209bdcf` 与重构后工作区。使用 Unity `2022.3.62f3c1` 随附 Roslyn 与独立 Mono 进程（工程 Editor 编译参数），仅注册无属性的 `wave`，预先构造一对一 `TMP_TextInfo`（每字符 `stringLength = 1`）。预热 `10` 次后测 `5` 轮 × `60` 次，取 `Stopwatch` 耗时与当前线程托管分配中位数。仅计 `TextInfoMarkupParser.Analyse`（不含两轮真实 TMP 排版、Bind、构建与执行）。
 
-| 重复 64 次的片段，共 896 个输入字符 | 重构前 µs/次 | 重构后 µs/次 | 重构前 B/次 | 重构后 B/次 |
+| 重复 64 次片段（共 896 输入字符） | 重构前 µs/次 | 重构后 µs/次 | 重构前 B/次 | 重构后 B/次 |
 | --- | ---: | ---: | ---: | ---: |
 | `abcdefghijklmn` | 923.6 | 22.1 | 2,011,328 | 22,328 |
 | `<wave>A</wave>` | 1,588.2 | 1,168.9 | 926,968 | 393,864 |
 | `<wave : x = >A` | 1,716.9 | 1,709.1 | 963,336 | 538,840 |
 
-三组仅计 `TextInfoMarkupParser.Analyse`。纯正文保留 896 个字符，其余两组均保留 64 个字符。三组的托管分配均减少，错误密集输入的耗时接近。此测量不含两轮真实 TMP 排版、Bind、构建与效果执行，不能直接推算整帧耗时。
+## 7. EditMode 解析层分阶段基准
 
-## 7. Unity EditMode 解析层基准
-
-在 Test Runner 的 EditMode 中搜索并运行 [SyntaxPerformanceTests](../Tests/Editor/SyntaxPerformanceTests.cs)。也可以使用第 1 节的批处理命令，将 `-testFilter` 改为 `TextPipeline.Editor.Tests.SyntaxPerformanceTests`。在 Console 或 Editor.log 搜索 `[SyntaxPerf]`。日志给出输入与保留字符数、各阶段的中位耗时、每次分配字节数、分配次数和采样次数。
-
-| 阶段 | 被测操作 | 预先准备的输入 |
-| --- | --- | --- |
-| Parse | `SyntaxParser.Parse`，包含文法匹配、错误恢复和建树 | 首轮字符流字符串 |
-| Semantic | `SemanticAnalyzer.Analyse`，包含标签归属、契约、类型转换和范围计算 | 同一棵只读语法树及已注册的测试程序集 |
-| Analyse | `TextInfoMarkupParser.Analyse`，包含 Parse、Semantic、字符提取、原文映射和指纹 | 原文与首轮字符信息 |
-| Bind | `MarkupParsePlan.Bind`，校验保留字符并创建绑定文档 | 解析计划与第二轮字符信息 |
-| Build | `InstanceTreeBuilder.Build`，构建实例树及路由 | 绑定文档和已预热默认实例的构建器 |
-
-**Analyse 已含 Parse 和 Semantic**，不能将五行直接相加。各阶段独立采样，耗时中位数的差值只能帮助判断排查方向。测试不含真实 TMP 排版、网格更新和效果执行。
+使用 `SyntaxPerformanceTests`（`-testFilter 'TextPipeline.Editor.Tests.SyntaxPerformanceTests'`），在日志搜索 `[SyntaxPerf]`。**注意**：`Analyse` 已包含 `Parse` 与 `Semantic`，不可将各列直接相加。
 
 | 用例 | 输入与控制变量 |
 | --- | --- |
-| Baseline | 复用第 6 节的三个 896 字符输入。Editor 使用整个测试程序集中的标签契约，运行环境及注册内容与独立进程不同 |
-| PlainTextLength | 64、256、1024、4096、16384 个普通字符 |
-| TagDensity | 固定 980 字符，将 70 个等宽片段中的 0%、10%、50%、90% 换成 `<wave>A</wave>` |
-| NestedBlocks | 1、8、32、128 层同名块，正文均为 A |
-| TypedProperties | 8 个块，每块 0、1、4、16 个浮点属性。属性越多，输入也越长 |
-| OwnershipAndRecovery | 全部未知、未知包裹已注册块、错误属性类型、错误方法参数、缺失闭合，各重复 32 次 |
-| RichTextAndSpriteMapping | 模拟 TMP 消费粗体标记并将 Sprite 标签压缩为一个字符，保留非连续原文索引和 Sprite 长度 |
+| `Baseline` | 复用第 6 节的三个 896 字符输入（Editor 注册完整测试程序集契约） |
+| `PlainTextLength` | 64、256、1024、4096、16384 个普通字符 |
+| `TagDensity` | 固定 980 字符，70 个片段中 0%、10%、50%、90% 为 `<wave>A</wave>` |
+| `NestedBlocks` | 1、8、32、128 层同名块，正文为 `A` |
+| `TypedProperties` | 8 个块，每块 0、1、4、16 个浮点属性 |
+| `OwnershipAndRecovery` | 未知标签、未知包已知、错类型、错参数、缺闭合，各重复 32 次 |
+| `RichTextAndSpriteMapping` | 模拟 TMP 消费粗体并压缩 Sprite，保留非连续原文索引 |
 
-每个用例先断言正式原文、保留字符、诊断数量和激活的实例数量。共用 [PerformanceSampler](../Tests/Editor/PerformanceSampler.cs) 分开测量时间和当前线程的 `GC.Alloc`，以显式装箱验证计数器。解析层每阶段预热 5 次，各取 5 组样本。基准组每组执行 20 次，映射组 100 次，其他组 8 次，Bind 至少 100 次，Build 至少 50 次。解析层采样不强制触发 GC。机器负载和自然 GC 会影响耗时，测试只对正确性及采样有效性断言，不设跨机器的绝对时间门槛。
+### 7.1 首次分阶段实测（共享前缀优化前）
 
-### 7.1 首次分阶段实测
-
-Windows、Unity 2022.3.62f3c1、EditMode Mono。每格为 **µs/次 · 分配事件数/次**，耗时取三位小数。这里的 `GC.Alloc` 单位实测为 `TimeNanoseconds`，线程字节计数器未通过校准，故本次没有可靠的 B/op。第 6 节在独立 Mono 进程中测得的字节数来自另一套计数器环境。
+环境：Windows、Unity `2022.3.62f3c1`、EditMode Mono。格式：**µs/次 · 分配事件数/次**（`GC.Alloc` 单位为 `TimeNanoseconds`，故不报 B/op）。
 
 | 896 字符输入 | Parse | Semantic | Analyse | Bind | Build |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -136,69 +120,55 @@ Windows、Unity 2022.3.62f3c1、EditMode Mono。每格为 **µs/次 · 分配事
 | 64 个合法块 | 3490.510 · 10849 | 178.960 · 592 | 3576.110 · 11450 | 0.937 · 1 | 62.044 · 333 |
 | 64 个错误标记 | 5299.235 · 15460 | 35.330 · 20 | 5895.330 · 15489 | 0.936 · 1 | 7.190 · 11 |
 
-合法块和错误标记的 Parse 分配次数分别约为完整 Analyse 的 94.8% 和 99.8%。两组都保留 64 个字符，错误输入在 Parse 阶段每次多分配 4611 次。第 8 节进一步拆分文法匹配、失败恢复和建树的成本。普通正文保留全部 896 个字符，排查时还应关注字符提取、指纹生成和 Bind 的线性扫描。
+合法块与错误标记的 `Parse` 分配事件分别占完整 `Analyse` 的约 `94.8%` 与 `99.8%`。
 
-## 8. SyntaxParser 的文法成本（共享前缀优化前）
+## 8. `SyntaxParser` 文法成本探针（共享前缀优化前）
 
-以下为旧版文法的探针结果。当前生成步骤相同，模式已随文法入口更新，见第 9.2 节。
+使用 [Prepare.ps1](experiments/grammar/Prepare.ps1) 生成临时 Editor 副本运行 `GeneratedGrammarProbeTests`（日志搜索 `[GrammarProbe]`；完成后需移除生成的 `GeneratedGrammarProbe.cs`、`GeneratedGrammarProbeTests.cs` 及对应 `.meta`）。
 
-实验仅用于决定优化范围。使用 [Prepare.ps1](experiments/grammar/Prepare.ps1) 从当前 SyntaxParser 生成 Editor 专用副本，保留原有正文扫描、TextSpan 推进、节点、栈、恢复边界和诊断逻辑。生产路径不调用探针。
+- `Production`：直接调用 `SyntaxParser.Parse`。
+- `Live`：生成副本执行完整原文法。
+- `All`：预记录并回放 Superpower 匹配结果。
+- `Dispatch` / `Simple`：仅跳过紧邻尖括号的 ASCII 简单名称的 `SingleMarker` 尝试，或直接手写读取简单起止标签。
 
-在包根执行 `& './Documentation~/experiments/grammar/Prepare.ps1'`，刷新 Unity，运行 EditMode 的 `GeneratedGrammarProbeTests`，在 Editor.log 查找 `[GrammarProbe]`。完成后移除本次生成的 `Runtime/Postprocess/AnalyseTree/GeneratedGrammarProbe.cs` 和 `Tests/Editor/GeneratedGrammarProbeTests.cs` 以及对应的两个 .meta 文件，再次刷新。生成脚本拒绝覆盖已有文件，生产解析器的插入位置变动时须复核。
+### 8.1 文法耗时与分配占比
 
-- Production 直接调用 SyntaxParser.Parse。Live 使用生成副本，四个入口全部执行原文法。两者的差距用于判断测量噪声与探针开销。
-- All 在采样前按入口和字符位置记录 Superpower 的成功及失败结果，采样时直接回放。Single、Opening、Closing、Recovery 每次只回放一个入口。Recovery 只替换错误恢复时的 Name 调用，寻找结束位置、构造诊断和无效候选仍然执行。
-- 用 `1 − All / Live` 估算文法调用的占比。差值包含组合器、失败路径、解析委托、字符串和参数数组的生成。回放复用了解析值，仍有查询成本，不能将差值全部归因于库自身，也不能把 All 当成可实现的手写解析器性能。各列独立采样，有 GC 和调度波动，单项差值不要求精确相加。
-- Dispatch 仅对紧邻尖括号的 ASCII 简单名称跳过 SingleMarker 尝试，仍用原文法解析块。Simple 再直接读取这种起止标签，创建名称字符串和解析结果，沿用 TextSpan.Skip。包含空白、属性、方法、作用域或错误的标记仍走原文法。
-
-### 8.1 文法耗时占比
-
-Windows、Unity 2022.3.62f3c1、EditMode Mono。每个模式预热 5 次，计时与分配分别采 5 组，每组 12 次，取中位数。整套实验运行三轮，表内为三轮各列中位数，单位为 µs/Parse。六个输入及固定种子的 256 组混合用例在计时外校验候选、节点结构、范围、参数和诊断。实验只测首轮 TMP 字符流之后的纯语法阶段，不含语义、TMP 排版、绑定或效果执行。
+环境：Windows、Unity `2022.3.62f3c1`、EditMode Mono。预热 `5` 次，`5` 组 × `12` 次，取三轮各列中位数（单位 `µs/Parse`）。混合文本输入见 [GrammarProbeTests.cs](experiments/grammar/GrammarProbeTests.cs)。
 
 | 输入 | Production | Live | All | Dispatch | Simple | 文法耗时估计 | 文法分配事件占比 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 纯正文 896 字符 | 10.30 | 11.24 | 6.23 | 6.74 | 11.21 | 无调用 | 0% |
 | 简单块 896 字符 | 3307.32 | 3647.20 | 162.85 | 2464.95 | 238.38 | 95.5% | 95.6% |
 | 错误标记 896 字符 | 5745.57 | 5610.52 | 119.63 | 5638.74 | 5942.83 | 97.9% | 98.9% |
-| 带属性的块 848 字符 | 3199.44 | 2996.73 | 43.58 | 2995.54 | 2988.22 | 98.5% | 98.4% |
+| 带属性块 848 字符 | 3199.44 | 2996.73 | 43.58 | 2995.54 | 2988.22 | 98.5% | 98.4% |
 | 方法调用 896 字符 | 3347.74 | 3327.20 | 38.36 | 3281.63 | 3325.45 | 98.8% | 99.0% |
 | 混合文本 888 字符 | 3149.99 | 3050.10 | 108.63 | 2799.46 | 1898.61 | 96.4% | 96.9% |
 
-前三种输入同第 7 节。混合文本重复 12 次，每段含正文、两个简单块、一个方法和一个错误标记。具体输入见 [GrammarProbeTests.cs](experiments/grammar/GrammarProbeTests.cs)。纯正文没有文法调用，故不对耗时作差。混合文本的 Live 三轮为 3006.56、3050.10、7452.80 µs，存在明显离群值。各项分配事件数三轮一致。计时适合判断数量级，不宜用来承诺小幅提速或推算 Player 帧耗时。
+> 混合文本 `Live` 三轮存在离群值（`3006.56`、`3050.10`、`7452.80 µs`）；分配事件数三轮完全一致。
 
-### 8.2 按入口拆分分配事件
-
-下表单位为次/Parse。单项取 Live 减去对应入口回放时的次数。最后一列是 All，包括正文扫描、树和候选表、栈管理、恢复边界、诊断等。这里使用事件数，单次大数组和小对象都计为一次。
+### 8.2 按入口拆分分配事件（次 / Parse）
 
 | 输入 | Live 合计 | SingleMarker | BlockStart | BlockEnd | 恢复时 Name | 其余 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 纯正文 | 18 | 0 | 0 | 0 | 0 | 18 |
 | 64 个简单块 | 10849 | 2816 | 3968 | 3584 | 0 | 481 |
 | 64 个错误标记 | 15460 | 6784 | 6528 | 0 | 1984 | 164 |
-| 16 个带属性的块 | 8523 | 1696 | 5792 | 896 | 0 | 139 |
+| 16 个带属性块 | 8523 | 1696 | 5792 | 896 | 0 | 139 |
 | 32 次方法调用 | 9374 | 9280 | 0 | 0 | 0 | 94 |
 | 混合文本 | 9049 | 4344 | 2712 | 1344 | 372 | 277 |
 
-- 每个简单块有 44 次分配用于失败的单标记尝试，62 次用于起始标签，56 次用于结束标签。Dispatch 省掉前 44 次。Simple 把每对标签的文法分配从 162 次降至 2 次，整段从 10849 次降至 609 次。
-- 每个错误标记有 106 次分配用于 SingleMarker，102 次用于 BlockStart，31 次用于重新读名称。仅优化恢复边界扫描无法消除两次失败尝试。
-- 混合文本中 Dispatch 和 Simple 分别为 7993 和 5209 次。带属性的块只有结束标签命中 Simple，合计降至 7643 次。方法和错误标记均未命中，分配次数不变。
+结论：保留 Superpower，优先消除重复匹配（共享名称与前缀），暂不重写全手写解析器。
 
-### 8.3 工程取舍
+## 9. 共享前缀优化实测
 
-保留 Superpower。当前文法调用是主要成本，完整重写的收益尚未实测。全手写需要重新实现名称与空白、数值、字符串转义、属性和方法歧义、具名与单值参数、scope、失败位置和恢复时名称归属等规则。外部扫描、建树和诊断逻辑可以继续共用。现有数据支持优先处理重复匹配，不能说明重写所有规则有必要。
+### 9.1 优化内容与三轮对照
 
-若实际 Player 的文本更新频率和标签分布确实使 Parse 超出预算，先考虑在现有文法中共享名称匹配，或为无属性简单标签添加范围严格的快速路径。后者在本实验中对简单块和混合输入相对 Live 分别节省约 93% 和 38% 的时间，方法和错误标签无收益。该路径另需维护 ASCII 子集与主文法的一致性，合入前要覆盖空白、非 ASCII 名称、转义、缺失结束符和无效后缀等边界，并在目标平台复测。两种实验分支都未合入运行时。
+- 候选 `<` 或 `</` 后只匹配一次 `Name`，恢复时复用同一结果并校验边界。
+- `TagTail` 共用冒号与首个成员名：遇 `=` 解析属性，否则解析方法参数，失败不回溯。
+- 名称和数字直接从匹配区间切片，并复用空白解析器 `WhiteSpace`。
+- 4310 组差分输入与旧实现完全一致，永久保留 9 项边界回归用例。
 
-## 9. 保留 Superpower 后的文法优化
-
-### 9.1 变更与对照方法
-
-- 取出候选的 `<` 或 `</` 后只调用一次 `Name`。恢复时依据同一结果及原始名称结束位置判断标签归属，避免将 `<wave.foo>` 误认为 `wave`。
-- `TagTail` 共用冒号和第一个成员名称，遇 `=` 后继续读属性，其他情况继续读方法参数。缺值或后缀无效直接恢复，不会回到候选起点重试。
-- 仍由 Superpower 识别名称、数字、字符串和各项语法。名称和数字直接从匹配区间取原文，保留数字拼写。Token 复用空白解析器，避免每次成功时再构造一个返回值解析器。
-- 用临时保留的旧实现和新实现解析相同的 4310 组输入，逐项比较候选、节点、父子结构、正文和标签范围、属性、参数、作用域和诊断。差分一致。永久保留 9 项前缀与恢复回归用例。
-
-在同一 Unity 2022.3.62f3c1 Editor 的 EditMode Mono 环境中，修改前后各独立执行三轮 `SyntaxPerformanceTests`，每轮 26 项。采样方法同第 7 节，表中选取九个场景，各列取三轮中位数。未混入完整测试套件的额外结果。耗时为 µs/次，分配为当前线程 GC.Alloc 事件数/次，字节数不可用。箭头左侧为本次修改前重新测量的基线。
+环境：Unity `2022.3.62f3c1`、EditMode Mono，前后各跑三轮 `SyntaxPerformanceTests`，取三轮中位数。单位：`µs/次` · `GC.Alloc 事件数/次`（箭头左侧为改前基线）。
 
 | 场景 | Parse 耗时 | 耗时变化 | Parse 分配 | Analyse 耗时 | Analyse 分配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -208,40 +178,21 @@ Windows、Unity 2022.3.62f3c1、EditMode Mono。每个模式预热 5 次，计�
 | 每块 16 个属性 | 5139.60 → 2648.33 | −48.5% | 15088 → 1480 | 5499.55 → 2792.35 | 15486 → 1878 |
 | 单标记参数类型无效 | 2163.54 → 1125.99 | −48.0% | 6014 → 894 | 2327.84 → 1285.08 | 6425 → 1305 |
 | 未知标签 | 1793.31 → 412.90 | −77.0% | 5438 → 318 | 2732.64 → 439.79 | 5453 → 333 |
-| 未知标签包裹已注册块 | 3342.76 → 816.80 | −75.6% | 10815 → 575 | 3828.60 → 947.99 | 11127 → 887 |
+| 未知包裹已注册块 | 3342.76 → 816.80 | −75.6% | 10815 → 575 | 3828.60 → 947.99 | 11127 → 887 |
 | 128 层嵌套 | 6440.41 → 1581.69 | −75.4% | 21541 → 1061 | 7127.55 → 1931.55 | 22719 → 2239 |
 | 富文本与精灵映射 | 52.72 → 13.81 | −73.8% | 187 → 27 | 63.57 → 19.27 | 216 → 56 |
 
-`Analyse` 包含 `Parse`、语义分析、原文剔除和指纹生成。两列独立采样，受 Editor 调度和 GC 影响，不能相减推算语义成本。例如错误输入的优化前 Parse 三轮为 6038、7359、5266 µs，Analyse 为 5861、5408、5538 µs。纯正文不经过标签文法，Parse 中位数增加 0.605 µs，分配次数不变。以上测量不包含实际 TMP 排版及逐帧效果执行。
+### 9.2 更新后的文法探针
 
-简单块的语法耗时降至原来的约 21%，分配事件减少 94.4%。错误标记的分配事件减少 97.3%。未知标签和无效参数样本分别验证原文放行和契约错误路径。复杂属性与方法仍有参数列表、值解析和对象构造成本。优先保留这一版共享前缀的文法，后续依据目标平台真实文本更新耗时决定是否继续优化。
+探针模式随新入口更新为 `Name`、`Tail`、`Closing`、`All` 与 `Simple`（7 项测试通过）。64 个简单块的 `Live` 与 `Simple` 均为 `609` 次分配，`All` 与回放 `Name` 均为 `481` 次（差额 `128` 恰好对应 128 个标签名）。64 个错误标记的 `Live` 为 `420` 次，`All` 为 `164` 次。
 
-### 9.2 调整后的文法探针
+## 10. 完整文本更新成本（改造前双排版基线）
 
-按第 8 节的生成步骤运行。当前探针的 Name、Tail、Closing 分别回放标签名称、起始标签或单标记的剩余部分、结束标签的剩余部分。All 同时回放三者。Simple 仍是只供比较的 ASCII 简单标签手写分支。原先的 Single、Opening、Recovery 和 Dispatch 模式随旧入口一起移除。第 8 节记录的是修改前的测量，不能将两个版本的单项模式直接相减。
+[TextUpdatePerformanceTests.cs](../Tests/Runtime/Performance/TextUpdatePerformanceTests.cs) 在 PlayMode 中测量真实 Canvas（`680 × 1200`、字号 `22`）下调用 `ITextPipeline.SetOriginalText` 到同步返回的耗时（含预处理、两轮排版、解析绑定、构建、执行与顶点上传；不含后续 Canvas 重建与 GPU 绘制）。
 
-更新后的探针 7 项测试通过。64 个简单块的 Live 和 Simple 均为 609 次分配，All 为 481 次，回放 Name 后也为 481 次。两者相差 128 次，恰好对应 128 个标签名。该输入已不再为起始和结束标签的后续文法匹配新增分配事件。64 个错误标记的 Live 为 420 次，All 为 164 次，差额为每个标记 4 次。复杂参数仍是可进一步检查的部分。
+环境：Windows、Unity `2022.3.62f3c1` Editor PlayMode、Mono。单位：ms/次。
 
-## 10. 完整文本更新的成本
-
-本节记录改造前的双排版基线。方案一的生产路径、同组件对照及新基准见 §12。
-
-### 10.1 测量边界
-
-[TextUpdatePerformanceTests](../Tests/Runtime/TextUpdatePerformanceTests.cs) 在 PlayMode 中调用真实的 `ITextPipeline.SetOriginalText`。Attached 为 `TextPipeline` 挂载在 `TextMeshProUGUI` 上，UGUI 为继承式 `TextPipelineUGUI`。两者均使用屏幕空间 Canvas、680 × 1200 的文本区域、默认 TMP 字体、字号 22，关闭自动字号。两种宿主均以脚本入口更新，未测世界空间 TextMeshPro 或直接设置 `text` 属性。
-
-总耗时从调用入口到同步返回，包括一次将 `~` 换成空格的预处理、两轮真实排版、解析与绑定、实例构建、分段、同步效果及最终顶点更新。`lift` 效果将范围内可见字符的四个顶点上移 1 个单位。空标签集仍经过后处理流程。未计入 GameObject 创建、注册表初始化、首次预热、返回后的 Canvas 重建、GPU 绘制和后续协程帧。
-
-- 每个场景交替提交两份不同的等长文本。计时前用 `OnPreRenderText` 检查两轮回调与字符数，核对正式字符串、Sink 调用和顶点处理。采样时解除回调。
-- 短句每个窗口 40 次，其余每个窗口 8 次。预热后交替采 7 对窗口。对照窗口仅用 Stopwatch 包住整批调用，分段窗口再用当前线程 ProfilerRecorder 汇总 12 个互不嵌套的 ProfilerMarker。检查时间单位为纳秒且各阶段样本数都等于更新次数。
-- 每轮取分段总时间居中的完整窗口。独立跑三轮，再取三个窗口中总时间居中的一个，所有阶段都来自这同一窗口。占比的分母是该窗口的墙钟总时间。对照耗时独立取中位数。两者的差异还包含 Editor 调度和 GC 波动。
-- Profiler 中的标记以 `TextPipeline.` 开头。两项 TMP 时间各包含一次文本赋值和 `ForceMeshUpdate()`。Analyse 为 Extract、Parse、Semantic、Formalise 四项之和。Formalise 包含原文剔除和预期字符指纹构造。PrepareSinks 包含排序与宿主赋值。Execute 包含分段、调用和效果处理。UpdateVertexData 仅指最后的显式更新，TMP 内部网格工作已包含在各轮排版里。其余时间是总耗时减去 12 项，包含宿主准备、取消旧效果、编辑器记录和采样边界等。
-
-### 10.2 两轮 TMP 排版
-
-Windows，Unity 2022.3.62f3c1 Editor PlayMode，Mono。耗时为每次同步更新的毫秒数。字符数为 TMP 解释自身富文本后的首轮与正式排版字符数。纯正文、稀疏和密集均以 896 个首轮字符开始。稀疏使用 4 个简单块，密集使用 64 个简单块。混排包含 20 组 TMP 粗体和自定义块。
-
-| 场景与宿主 | 字符 | 对照 ms | 分段总 ms | 首轮 ms (占比) | 正式 ms (占比) | TMP 合计 | Analyse |
+| 场景与宿主 | 字符（首轮 → 正式） | 对照 ms | 分段总 ms | 首轮 ms (占比) | 正式 ms (占比) | TMP 合计 | Analyse |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 短句 · Attached | 34 → 21 | 0.253 | 0.264 | 0.111 (42.1%) | 0.078 (29.4%) | **71.5%** | 15.6% |
 | 短句 · UGUI | 34 → 21 | 0.313 | 0.349 | 0.131 (37.6%) | 0.103 (29.5%) | **67.1%** | 15.8% |
@@ -254,9 +205,7 @@ Windows，Unity 2022.3.62f3c1 Editor PlayMode，Mono。耗时为每次同步更�
 | 混排 · Attached | 720 → 460 | 3.262 | 3.279 | 1.718 (52.4%) | 1.042 (31.8%) | **84.2%** | 10.9% |
 | 混排 · UGUI | 720 → 460 | 3.024 | 2.995 | 1.563 (52.2%) | 0.985 (32.9%) | **85.1%** | 11.2% |
 
-### 10.3 所有阶段的明细
-
-每格为 **µs/次 · 占整次更新的百分比**。各项独立四舍五入，0.0% 表示不足 0.05%。不要把上表的 Analyse 或 TMP 合计再加入以下明细。
+### 10.1 阶段明细（µs/次 · 占整次更新百分比）
 
 #### Attached
 
@@ -294,134 +243,68 @@ Windows，Unity 2022.3.62f3c1 Editor PlayMode，Mono。耗时为每次同步更�
 | 顶点更新 | 6.7 · 1.9% | 30.8 · 0.7% | 27.1 · 0.7% | 26.6 · 0.8% | 16.2 · 0.5% |
 | 宿主等其余开销 | 18.2 · 5.2% | 32.2 · 0.7% | 17.3 · 0.4% | 13.7 · 0.4% | 10.3 · 0.3% |
 
-### 10.4 结果解读
+> 说明：纯正文第一轮的 `Formalise` 出现单轮尖峰（`364` / `391 µs`），后两轮回落至 `24`–`32 µs`，因此两轮纯正文实际 TMP 占比可达 `96%`–`97%`。
 
-- 稀疏场景保留 844 个字符，两轮 TMP 耗时相近，合计约 93%。密集场景同样先排 896 个字符，正式排版仅剩 64 个字符，首轮约 61%，正式排版约 6%。密集场景更短的总时间与保留字符数量有关，不能据此推断增加标签能提速。
-- 密集输入的语法阶段约占 21%，比稀疏时的 2% 至 3% 更值得关注。实例构建、准备 Sink 和执行的占比与效果实现有关，此处只使用一个同步位移效果。
-- 纯正文第一轮的 Formalise 时间在两宿主分别为 364 和 391 µs，后两轮为 24 至 32 µs。按整窗总时间选取的 Attached 样本保留了该尖峰。后两轮纯正文的两轮排版合计约占 96% 至 97%。短句 UGUI 三轮的总时间范围为 0.250 至 0.350 ms。不要据此给两种宿主做速度排名。
-- 下一步可单独验证无实际剔除时复用首轮排版的可行性。须先确认 Bind、一致性校验、网格更新和 TMP 回调次数变化对调用方的影响。本次只增加观测，仍执行两轮排版。
+## 11. 首轮 `ParseInputText()` 可行性实验
 
-## 11. 第一轮 TMP 能否只解析输入
-
-后续的 [Bind 投影实验](experiments/bind/README.md) 对照了 23 个用例，记录了省略号、截断、软连字符和 Sprite 移位的处理边界。本文第 11 节仍采用原有严格 Bind。
-
-在 TMP 3.0.9 的 UGUI 上，`ParseInputText()` 已经能提供大部分常规文本需要的字符与原文坐标。实验中它让首轮耗时下降 88.2%～91.8%。断行和溢出仍可能修改字符流，不能把这个中间结果当作完整的首轮排版。本节是独立实验，完整更新加速幅度见 §12。
-
-### 11.1 在哪里取得字符
-
-- `TMP_Text.cs:1885` 的 protected `ParseInputText()` 处理输入并调用 `SetArraySizes()`。UGUI 在 `TMPro_UGUI_Private.cs:1022` 起识别富文本，写入 `characterInfo` 的字符、类型、原文下标、长度和 Sprite 信息。这个阶段要读取 `m_totalCharacterCount`。公开的 `textInfo.characterCount` 要到后续生成阶段才更新，复用组件时可能仍是上一次的值。
-- `TMPro_UGUI_Private.cs:1370` 在计算 preferred values 时有提前返回，能跳过后续材质、子网格和数组准备。实验单独测了这条路径。手动切换该内部状态会改变部分 TMP 行为，包括 Linked 处理，缺少稳定的兼容性保证。
-- `TextMeshProUGUI.cs:556` 的公开 `GetTextInfo(string)` 使用 `DontRender`，依然进入 `GenerateTextMesh()`。`OnPreRenderCanvas()` 有自动字号迭代循环，`GetTextInfo()` 只调用一次生成。实验中两组自动字号输入在这条路径上都得到 0 个字符。
-- `TMPro_UGUI_Private.cs:1680` 起生成布局，包含截断、替换等步骤。第 4406 行发布最终字符数，第 4418 行后在渲染分支触发回调并提交网格。跳过首轮生成也会少一次 `OnPreRenderText`，依赖首轮回调的代码会观察到变化。
-
-### 11.2 PlayMode 对照
-
-Unity 2022.3.62f3c1 Editor，TMP 3.0.9。用同一 `TextMeshProUGUI` 测试子类的独立实例对照四条路径，第二轮统一设置正式文本并调用 `ForceMeshUpdate()`。Full 首轮也调用 `ForceMeshUpdate()`。DontRender 首轮调用 `GetTextInfo()`。Input 首轮仅调用 `ParseInputText()`。Preferred 额外启用计算 preferred values 时的提前返回。
-
-表中每格为 **首轮 / 两轮合计**，单位 µs/次。最后两列比较 Input 和 Full。使用第 10 节的五种输入，预先生成正式字符串，只测两段 TMP 调用及赋值，未计入 TextPipeline 解析、Bind、实例构建、效果执行、后续 Canvas 重建或 GPU。不要把这里的降幅直接套到完整更新。
+在 TMP `3.0.9` 的 `TextMeshProUGUI` 子类上对比四条首轮路径（第二轮统一执行完整 `ForceMeshUpdate()`），只测 TMP 阶段耗时（`µs/次`，格式：**首轮 / 两轮合计**）：
 
 | 输入 | Full | DontRender | Input | Preferred | 首轮减少 | 合计减少 |
-|---|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 短文本 | 94.56 / 160.28 | 92.72 / 158.52 | 11.17 / 70.50 | 11.21 / 71.42 | 88.2% | 56.0% |
 | 长纯文本 | 2058.56 / 4278.41 | 2087.86 / 4231.61 | 168.78 / 2219.81 | 203.41 / 2283.36 | 91.8% | 48.1% |
 | 稀疏标签 | 2126.48 / 4125.96 | 2098.49 / 4152.58 | 198.05 / 2238.38 | 182.95 / 2156.26 | 90.7% | 45.7% |
 | 密集标签 | 2198.58 / 2414.41 | 2198.54 / 2433.08 | 197.59 / 422.13 | 203.51 / 366.63 | 91.0% | 82.5% |
 | TMP 富文本 | 1699.98 / 2832.93 | 1685.51 / 2752.24 | 171.68 / 1234.86 | 159.36 / 1252.65 | 89.9% | 56.4% |
 
-每个场景交替两段不同输入，先预热一窗，再测 7 窗并轮换顺序。短文本每窗 40 次，其余每窗 8 次。每条路径按两轮合计选中位窗口，再在 3 次独立运行间按相同原则选取一组完整数据。密集标签的正式文本只剩 64 字符，跳过首轮网格生成在该场景收益最大。Preferred 相对 Input 的额外收益不稳定。
+实验同时验证了软连字符断行（`\u00AD` → `'-'`）、`\u0003` 终止符、截断/省略号等边界，后续 [Bind 投影实验](experiments/bind/README.md) 对照了 23 个用例，并据此设计了 `TextPipelineUGUI` 轻量路径与 `BindGenerated` 校验。
 
-### 11.3 什么情况下会改变结果
+复现脚本：[AuthoringProbeLabel.cs](experiments/authoring/AuthoringProbeLabel.cs)（临时复制到 `Tests/Runtime/` 后运行 `AuthoringProbeTests`，完成后移除）。
 
-另一个用例逐项对照实际首轮字符数及 `character`、`index`、`stringLength`、`elementType`、`spriteAsset`、`spriteIndex`。用独立视图传递字符数组和有效长度，接回真实的 `Analyse → 正式排版 → Bind`。输入坐标只用于对照首轮，正式 Bind 仍允许原文 index 移动。三轮各执行两个探针，26 个场景中的异常也会记录在日志中，测试完成不表示四条路径等价。
+## 12. `TextPipelineUGUI` 轻量路径完整更新复测（Editor PlayMode）
 
-| 场景 | 完整首轮 | Input 与 Preferred | 后果 |
-|---|---|---|---|
-| 普通换行、嵌套富文本、大小写、noparse、空文本、未知标签、Sprite、表情、分页和限制可见字符等 | 本组对照基准 | 本组字符和坐标一致 | 正式绑定成功 |
-| 自动字号，范围 10～26 | 两例分别为 27、43 字符，实际字号 22.35、10.05 | 均与基准一致 | DontRender 两例均返回 0，绑定失败 |
-| 软连字符实际断行，宽 48 | 下标 3 变成 U+002D | 保留 U+00AD，数量仍为 25 | 仅比较数量会漏检，Bind 拒绝 |
-| 输入包含 U+0003 | 2 字符 | 16 字符 | Bind 拒绝 |
-| 同一条 47 字符输入，区域 100 × 34 | Truncate 得 10，Ellipsis 得 9 | 都保留 47 | Bind 拒绝，省略号首次差异在下标 7 |
-| 多行省略号 | 3 字符 | 20 字符 | Bind 拒绝 |
-| 截断穿过 lift 区块 | 12 字符 | 42 字符 | 四路 Bind 均拒绝，完整基准也存在限制 |
-| 自定义标记内部插入 TMP 粗体标记 | 原文映射不连续 | 与基准相同 | 四路在 Analyse 阶段均按预期拒绝 |
-
-### 11.4 结论与复现
-
-建议只在继承式 `TextPipelineUGUI` 上进一步验证可选优化。它能访问 protected 接口，接入时要避开自身 `text` 重写导致的重入。挂载式 `TextPipeline` 持有任意 `TMP_Text`，无法直接调用这些 protected 成员。不要用反射强行接入。当前用例没有验证 3D TMP、Linked、外部预处理器、首轮回调副作用或 Player 构建。
-
-实验表明 Bind 必须考虑正式排版对字符的改变。后续[绑定实验](experiments/bind/README.md)验证了可识别的变化和拒绝条件。跳过首轮网格也会减少一次渲染回调，依赖原文网格回调的调用方应保留完整首轮路径。
-
-将 [AuthoringProbeLabel.cs](experiments/authoring/AuthoringProbeLabel.cs) 临时复制到包内 `Tests/Runtime/`，运行 PlayMode 的 `TextPipeline.Runtime.Tests.AuthoringProbeTests`。夹具复用 `TextUpdatePerformanceTests` 的 lift 注册环境，Sprite 用例使用工程内的 `Resources/Sprite Assets/EmojiOne`，缺失时跳过对应分支。查看 Editor.log 中的 `[AuthoringProbe]` 和 `[AuthoringTime]`。完成后移除临时副本及其 .meta。
-
-## 12. 方案一的完整文本更新复测
-
-**结论**　同组件交替测试中，稀疏标签两轮均节省约 40% 的完整更新耗时，密集标签和混合富文本节省约 38%～47%。短文本波动大，不能给出稳定百分比。首轮省去的网格生成只占整条流水线的一部分，§11 的首轮降幅不能直接外推到整次更新。
-
-### 12.1 测量方法
-
-沿用 §10 的 Unity 2022.3.62f3c1、TMP 3.0.9 和五组输入。在 Editor PlayMode 运行 [TextUpdatePerformanceTests](../Tests/Runtime/TextUpdatePerformanceTests.cs)。每次测量覆盖完整同步调用 `SetOriginalText`，包含预处理、TMP 输入、语法与语义、正式文本生成、正式排版、绑定、构建、排序、效果执行和顶点上传。不含后续帧的渲染与 GPU 耗时。
-
-- `SetOriginalText_WarmUpdates` 输出 `[UpdatePerf]`。继续采集 12 个阶段的 ProfilerMarker。每组 7 个窗口，短文本每窗口 40 次，其余 8 次。取总耗时中位窗口及其各阶段数据。常规 UGUI 的 `TMP.Authoring` 现在只含设置输入及 `ParseInputText()`，外挂式仍含首次完整排版。正式文本均调用 `ForceMeshUpdate()`。计时前验证实际回调数、正式内容和顶点效果。
-- `CompareAuthoringPaths` 输出 `[UpdatePair]`。在同一 UGUI 上交替测量两条路径，9 对窗口，每个窗口先预热两次，交换先后顺序，不启用阶段记录器。完整路径使用原样返回字符串的 TMP 预处理器触发兼容分支，含少量额外接口调用。轻量路径将其置空。两条路径分别断言有两次和一次排版回调，并核对正式文本。每对计算 `1 - 轻量耗时 / 完整耗时`，再取 9 对的中位数。该指标适合比较路径，不能用两列独立中位耗时直接还原。
-
-### 12.2 同一组件交替对照
-
-表内耗时为每次完整更新的毫秒数。A、B 是两次独立 PlayMode 运行。编辑器负载在测试之间有明显变化。
+在同一 `TextPipelineUGUI` 组件上交替测量完整路径（挂载原样返回文本的 `textPreprocessor`）与轻量路径（`textPreprocessor == null`），`9` 对窗口交换先后顺序，节省比例取每对 `1 - 轻量 / 完整` 的中位数（单位：`ms/次`）。
 
 | 样本 | A 完整 → 轻量 | A 节省 | B 完整 → 轻量 | B 节省 |
-|---|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: |
 | 短文本 | 1.412 → 1.074 | 11.04% | 2.328 → 1.121 | 60.23% |
 | 长纯文本 | 12.072 → 9.736 | 24.87% | 14.361 → 8.277 | 40.04% |
 | 稀疏标签 | 11.411 → 6.010 | 39.80% | 10.557 → 6.172 | 39.47% |
 | 密集标签 | 10.623 → 6.897 | 46.63% | 10.284 → 5.817 | 38.49% |
 | 混合富文本 | 5.636 → 3.123 | 46.04% | 5.428 → 3.118 | 42.55% |
 
-### 12.3 改前与改后的独立分阶段测试
-
-下表使用原有 `[UpdatePerf]` 的 UGUI 数据，单位为 ms/次。改前在修改源码前重测，A、B 均使用最终实现。阶段列取 A 的同一个中位窗口。两种测试单独运行，绝对耗时受各自窗口内的编辑器负载影响，不能跨表相减。
+独立 `[UpdatePerf]` 分阶段数据（`ms/次`；阶段列取 A 的同一中位窗口）：
 
 | 样本 | 改前总计 | 改后 A | 改后 B | 改前首轮 | A 首轮 | A 正式排版 | A Parse | A Bind |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 短文本 | 0.381 | 0.244 | 0.214 | 0.147 | 0.024 | 0.110 | 0.035 | 0.002 |
 | 长纯文本 | 4.742 | 3.573 | 3.326 | 2.175 | 0.251 | 2.971 | 0.025 | 0.031 |
 | 稀疏标签 | 5.458 | 3.417 | 5.114 | 2.469 | 0.247 | 2.720 | 0.138 | 0.017 |
 | 密集标签 | 3.670 | 2.629 | 3.486 | 2.242 | 0.311 | 0.421 | 1.073 | 0.005 |
 | 混合富文本 | 3.632 | 2.365 | 3.111 | 1.761 | 0.205 | 1.362 | 0.328 | 0.014 |
 
-在 A 中，长纯文本与稀疏标签的正式排版分别占 83% 和 80%。密集标签的语法解析约占 41%，正式排版约占 16%。五组 Bind 均低于 1%。B 的稀疏标签仅 Formalise 就测到 1.139 ms，超过 A 中扣除正式排版后的全部耗时（0.698 ms）。现有记录无法判定波动原因。报告保留两轮结果，未剔除异常窗口。Windows Player 复测见 §13。
+> 当次验证记录：改前 PlayMode `ed9c0fc8`（12/12），最终 EditMode `14c173d3`（126/126），PlayMode A `8c33b855` 与 B `28f4fd26`（均 38/38）。后续 1.2 / 2.0 重构已扩展测试集，以上编号仅对应本次轻量路径基准运行。
 
-改前 PlayMode 作业 `ed9c0fc8` 通过 12/12。最终 EditMode `14c173d3` 通过 126/126，PlayMode A `8c33b855`、B `28f4fd26` 均通过 38/38。新增的[绑定回归测试](../Tests/Runtime/TextUpdateBindingTests.cs)覆盖正式字符、截断、方法边界、重入和异常布局。详细规则见[语法分析层方案 §5.3](refactor-plan/syntax-refactor-plan.md)。
+## 13. Windows Player x64 Mono 复测
 
-## 13. Windows Player 复测
+隔离工程环境：Unity `2022.3.62f3c1`、`TMP 3.0.9`、`Unity Test Framework 1.1.33`、`Superpower 1.0.1`、`GeForce RTX 4060 Laptop GPU`、`StandaloneWindows64` Mono 测试 Player（未经 IL2CPP、移动端或正式发布包验证）。
 
-两轮 Windows x64 Mono 测试 Player 中，五组文本的完整同步更新耗时均下降，成对节省幅度为 **39.45%～54.86%**。密集标签两轮都节省超过一半。短文本的节省幅度为 40%～44%，两轮结果比 Editor 更接近。
-
-### 13.1 环境与口径
-
-在隔离工程中使用 Unity 2022.3.62f3c1、TMP 3.0.9、Unity Test Framework 1.1.33、Superpower 1.0.1。沿用包内 Runtime、运行时测试、原工程 TMP 资源及默认字体，显卡为 GeForce RTX 4060 Laptop GPU。通过 Test Runner 的 `StandaloneWindows64` 目标运行 `TextPipeline.Runtime.Tests`。结果仅覆盖这套 Mono 测试构建，未经 IL2CPP、移动端或正式发布构建验证。
-
-使用 §12.1 的同组件交替测量法。完整首轮通过原样返回文本的 TMP 预处理器触发兼容路径。完整路径和轻量路径共用现版本的语法分析、语义分析和执行代码。表内为 `SetOriginalText` 每次调用的毫秒数，不含后续帧和 GPU 渲染。节省比例取每对窗口百分比的中位数。
-
-| 样本 | 第 1 轮完整 → 轻量 | 节省 | 第 2 轮完整 → 轻量 | 节省 |
-|---|---:|---:|---:|---:|
+| 样本 | 第 1 轮完整 → 轻量（ms） | 节省 | 第 2 轮完整 → 轻量（ms） | 节省 |
+| --- | ---: | ---: | ---: | ---: |
 | 短文本 | 0.133 → 0.079 | 44.02% | 0.138 → 0.080 | 40.21% |
 | 长纯文本 | 2.877 → 1.477 | 44.76% | 3.428 → 2.082 | 40.33% |
 | 稀疏标签 | 2.998 → 1.872 | 39.45% | 3.317 → 1.675 | 49.51% |
 | 密集标签 | 2.823 → 1.213 | 54.86% | 2.610 → 1.180 | 53.19% |
 | 混合富文本 | 2.064 → 1.016 | 48.76% | 2.424 → 1.454 | 40.68% |
 
-### 13.2 分阶段测量与验证
-
-下表取第 2 轮独立的 `[UpdatePerf]` 窗口，单位为 µs/次。UGUI 各组一次正式排版回调，外挂式各组两次。完整的 12 阶段及对照组数据见[第 1 轮日志](experiments/player/player1-perf.txt)和[第 2 轮日志](experiments/player/player2-perf.txt)。
+第 2 轮独立 `[UpdatePerf]` UGUI 分阶段数据（`µs/次`；完整日志见 [第 1 轮日志](experiments/player/player1-perf.txt)、[第 2 轮日志](experiments/player/player2-perf.txt) 与 [本地用例结果](experiments/player/local-cases.txt)）：
 
 | UGUI 样本 | 总计 | 首轮解析 | 正式排版 | Parse | Semantic | Bind | Execute |
-|---|---:|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 短文本 | 115.5 | 7.0 | 50.8 | 11.0 | 4.1 | 0.6 | 3.1 |
 | 长纯文本 | 1669.5 | 90.7 | 1436.6 | 10.6 | 4.6 | 13.4 | 0.2 |
 | 稀疏标签 | 1537.7 | 80.7 | 1249.7 | 47.3 | 15.9 | 10.9 | 11.9 |
 | 密集标签 | 1213.4 | 81.4 | 168.6 | 373.7 | 202.9 | 1.4 | 229.9 |
 | 混合富文本 | 1146.3 | 70.6 | 701.4 | 219.7 | 34.9 | 5.2 | 23.2 |
 
-第 2 轮中，长纯文本和稀疏标签的正式排版占 86% 和 81%。密集标签的 Parse、Semantic 和 Execute 分别约占 31%、17% 和 19%。两轮五组 UGUI 的 Bind 占比均低于 1%。当前数据支持保留绑定校验。
-
-两轮 Editor 控制端均等待远程回传超时，退出码为 3。第 1 轮仅确认计时日志齐全。第 2 轮在隔离工程内注册 `ITestRunCallback`，在 Player 本地写出 NUnit XML 和逐例结果，确认 [38/38 通过](experiments/player/local-cases.txt)，无失败、跳过或未判定用例。回调在测试用例结束后记录结果，未修改包内测量循环。
+五组样本完整同步更新耗时均下降 **`39.45%`–`54.86%`**，两轮全部 `Bind` 占比均低于 `1%`。第 2 轮本地回调记录 `38/38` 通过（无失败、跳过或未判定；两轮 Editor 控制端因远程回传超时退出码为 `3`）。

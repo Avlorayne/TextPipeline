@@ -53,7 +53,7 @@ FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundD
 
 **纯语法入口**为 `SyntaxParser.Parse(string characterStream)`。单元测试可直接传字符串，不需要 TMP、注册表或模拟字符快照。独立字符串解析按需通过输入区间提供正文视图。需要查看剔除后的正文时，先按指定注册表生成保留区间。字符串入口不模拟 TMP 富文本或网格。
 
-**运行时入口**由 [TextPipelinePostprocessor.Process](../../Runtime/Core/TextPipelinePostprocessor.cs) 选择。继承式 `TextPipelineUGUI` 直接调用 `ParseInputText()` 并读取 `m_totalCharacterCount`，此时 `textInfo.characterCount` 可能仍属于上一张网格。外挂式宿主、配置了 TMP `textPreprocessor` 或使用 Linked 溢出模式的组件沿用首轮完整排版，读取 `textInfo.characterCount`。两种入口都只调用一次语法解析器。正式排版会复用同一组件的数组，换文前必须完成反查、切片和预期序列提取。同树更换注册表时，需用对应的首轮数据重新计算两条路径的结果。
+**运行时入口**由 [TextPipelinePostprocessor.Process](../../Runtime/Core/Hosts/TextPipelinePostprocessor.cs) 选择。继承式 `TextPipelineUGUI` 直接调用 `ParseInputText()` 并读取 `m_totalCharacterCount`，此时 `textInfo.characterCount` 可能仍属于上一张网格。外挂式宿主、配置了 TMP `textPreprocessor` 或使用 Linked 溢出模式的组件沿用首轮完整排版，读取 `textInfo.characterCount`。两种入口都只调用一次语法解析器。正式排版会复用同一组件的数组，换文前必须完成反查、切片和预期序列提取。同树更换注册表时，需用对应的首轮数据重新计算两条路径的结果。
 
 **字符快照**只保存绑定需要的指纹。运行时无需手工创建无网格的 `TMP_TextInfo`。语法树只记录输入范围，语义模型保存逻辑范围，绑定成功后由独立的 `BoundDocument` 提供正式正文视图。
 
@@ -71,7 +71,7 @@ FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundD
 
 ## 3. 语法树的数据契约
 
-沿用 [AnalyseTreeNode.cs](../../Runtime/Postprocess/AnalyseTree/AnalyseTreeNode.cs) 的四类节点和有序子集合。节点仅保存输入坐标（建议命名为 `InputSpan`）、只读父节点导航及树内唯一的 `NodeId`。根的 ID 为 0，后续按创建顺序递增。正式坐标 `FormalSpan` 放在本次分析结果中，按树和节点查询。避免沿用旧字段名却悄悄改变 `StartIndex`、`CharacterCount` 的含义。
+沿用 [AnalyseTreeNode.cs](../../Runtime/Postprocess/Parsing/AnalyseTreeNode.cs) 的四类节点和有序子集合。节点仅保存输入坐标（建议命名为 `InputSpan`）、只读父节点导航及树内唯一的 `NodeId`。根的 ID 为 0，后续按创建顺序递增。正式坐标 `FormalSpan` 放在本次分析结果中，按树和节点查询。避免沿用旧字段名却悄悄改变 `StartIndex`、`CharacterCount` 的含义。
 
 | 节点 | 保留的语法信息 |
 | --- | --- |
@@ -142,7 +142,7 @@ FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundD
 
 ### 5.2. 剔除前检查单个标记内部的映射连续性
 
-旧版 [RemoveSourceSpans](../../Runtime/Postprocess/AnalyseTree/TextInfoMarkupParser.cs) 以首尾字符确定删除范围，检查越界与区间重叠。若 TMP 在标记内部消费了富文本，首尾之间可能夹着不属于自定义标记的原文。
+旧版 [RemoveSourceSpans](../../Runtime/Postprocess/Parsing/TextInfoMarkupParser.cs) 以首尾字符确定删除范围，检查越界与区间重叠。若 TMP 在标记内部消费了富文本，首尾之间可能夹着不属于自定义标记的原文。
 
 单个待剔除标记不得跨越这种间隙。对每个输入区间 `[a,b)` 分别检查以下条件。
 
@@ -150,11 +150,11 @@ FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundD
 2. 仅在这个标记内部，对每对相邻字符要求 `current.index + current.stringLength == next.index`。通过后才取首字符起点与末字符终点。各标记的原文区间还须有序且互不重叠。
 3. 发现间隙、重叠或越界时，报告对应输入区间及原文位置，终止本次正式文本生成，禁止部分删除和实例构建。未注册标记不进入剔除表。不同标记之间及块正文内允许出现 TMP 富文本。
 
-**Unity 实测**。在 Unity 2022.3.62f3c1 和 TMP 3.0.9 下，两个宿主都将 `<wa<b>ve>A</b></wave>` 排成 `<wave>A</wave>`。`a` 的原文终点为 3，`v` 的起点为 6。直接切除 `[0,9)` 会误删 `<b>`。现在 `Analyse` 在切片前抛出 `ArgumentException`，宿主保留本轮输入。见 [两个宿主的映射测试](../../Tests/Editor/TextPipelineUGUITests.cs#L258)。
+**Unity 实测**。在 Unity 2022.3.62f3c1 和 TMP 3.0.9 下，两个宿主都将 `<wa<b>ve>A</b></wave>` 排成 `<wave>A</wave>`。`a` 的原文终点为 3，`v` 的起点为 6。直接切除 `[0,9)` 会误删 `<b>`。现在 `Analyse` 在切片前抛出 `ArgumentException`，宿主保留本轮输入。见 [两个宿主的映射测试](../../Tests/Editor/Integration/TextPipelineUGUITests.cs#L258)。
 
 ### 5.3. 正式排版与绑定
 
-宿主始终用 `ForceMeshUpdate()` 生成正式布局。公开的 [Bind(TMP_TextInfo)](../../Runtime/Postprocess/AnalyseTree/TextInfoMarkupParser.cs) 和完整首轮路径保持严格校验，要求字符数及 `character`、`elementType`、`stringLength`、`spriteAsset`、`spriteIndex` 一致，不直接比较原始 `index`。
+宿主始终用 `ForceMeshUpdate()` 生成正式布局。公开的 [Bind(TMP_TextInfo)](../../Runtime/Postprocess/Parsing/TextInfoMarkupParser.cs) 和完整首轮路径保持严格校验，要求字符数及 `character`、`elementType`、`stringLength`、`spriteAsset`、`spriteIndex` 一致，不直接比较原始 `index`。
 
 轻量路径由宿主在正式排版完成后调用 `BindGenerated`。先核对正式文本和字符数，若发生截断则先识别 TMP 生成的末尾，再校验保留前缀。每个字符的预期正式坐标为输入 `index` 减去之前已删除的原文 UTF-16 长度。字符、坐标、长度和元素类型必须对应。仅 Sprite 比较资源及索引，避免普通字符槽位残留的 Sprite 数据造成误判。
 
@@ -192,6 +192,6 @@ FormalisedText → TMP 正式排版 → Bind 对照预期字符序列 → BoundD
 | 字符串入口 | 不依赖 TMP 也能查看正文切片。按注册表生成的正文视图包含放行标记，不创建临时网格 |
 | 只读性 | 同树绑定两份独立的正式 TMP 数据，修改 A 的范围只影响 A。失败的第三次绑定不破坏前两次结果 |
 
-按上述归属拆分 [TextInfoMarkupParserTests](../../Tests/Editor/TextInfoMarkupParserTests.cs)，保留 [TextPipelineUsageTests](../../Tests/Editor/TextPipelineUsageTests.cs) 与 [TextPipelineUGUITests](../../Tests/Editor/TextPipelineUGUITests.cs) 的集成验证。原先检查“只有一个合法节点”的断言已改查有效的语义结果，同时验证语法树保留全部文法成立的节点。
+按上述归属拆分 [TextInfoMarkupParserTests](../../Tests/Editor/Parsing/TextInfoMarkupParserTests.cs)，保留 [TextPipelineUsageTests](../../Tests/Editor/Integration/TextPipelineUsageTests.cs) 与 [TextPipelineUGUITests](../../Tests/Editor/Integration/TextPipelineUGUITests.cs) 的集成验证。原先检查“只有一个合法节点”的断言已改查有效的语义结果，同时验证语法树保留全部文法成立的节点。
 
-纯正文、标签密集和错误密集输入的耗时与托管分配见[性能基准 §6](../benchmarks.md)。解析器已改用同一输入上的 `TextSpan` 游标，避免按候选复制剩余字符串。偏移与恢复用例见 [SyntaxParserTests](../../Tests/Editor/SyntaxParserTests.cs)。
+纯正文、标签密集和错误密集输入的耗时与托管分配见[性能基准 §6](../benchmarks.md)。解析器已改用同一输入上的 `TextSpan` 游标，避免按候选复制剩余字符串。偏移与恢复用例见 [SyntaxParserTests](../../Tests/Editor/Parsing/SyntaxParserTests.cs)。

@@ -6,13 +6,12 @@ using UnityEngine;
 namespace TextPipeline.Samples.Editor
 {
     /// <summary>
-    /// 在示例导入后及进入 Play 模式前，自动向 Project Settings 补齐演示所需的 两个 Source。
+    /// 在示例导入后及进入 Play 模式前，自动向 Project Settings 补齐演示所需的两个 Source。
     /// 仅追加缺失类型，不会覆盖或清空用户已有的配置顺序。
     /// </summary>
     [InitializeOnLoad]
     public static class EffectsDemoSettingsSetup
     {
-
         static EffectsDemoSettingsSetup()
         {
             EditorApplication.delayCall += ConfigureAfterImport;
@@ -36,7 +35,6 @@ namespace TextPipeline.Samples.Editor
         {
             try
             {
-                // 先触发一次烘焙，确保旧版 Resources 配置完成首次迁移。
                 TextPipelineSettingsBaker.Bake();
             }
             catch (Exception ex)
@@ -48,7 +46,6 @@ namespace TextPipeline.Samples.Editor
             var settings = TextPipelineProjectSettings.instance;
             var serialized = new SerializedObject(settings);
             var changed = false;
-
 
             var sources = serialized.FindProperty("sourceSequenceTypeNames");
             var varsIndex = FindType(sources, typeof(DemoVariablesSource));
@@ -84,7 +81,7 @@ namespace TextPipeline.Samples.Editor
 
         private static int FindType(SerializedProperty array, Type type)
         {
-            for (var i = 0; i < array.arraySize; i++)
+            for (int i = 0; i < array.arraySize; i++)
             {
                 if (Type.GetType(array.GetArrayElementAtIndex(i).stringValue) == type)
                     return i;
@@ -95,7 +92,7 @@ namespace TextPipeline.Samples.Editor
         private static void InsertType(SerializedProperty array, int index, Type type)
         {
             array.arraySize++;
-            for (var i = array.arraySize - 1; i > index; i--)
+            for (int i = array.arraySize - 1; i > index; i--)
                 array.GetArrayElementAtIndex(i).stringValue = array.GetArrayElementAtIndex(i - 1).stringValue;
             array.GetArrayElementAtIndex(index).stringValue = $"{type.FullName}, {type.Assembly.GetName().Name}";
         }

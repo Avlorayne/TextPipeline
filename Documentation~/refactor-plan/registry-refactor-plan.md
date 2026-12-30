@@ -22,8 +22,8 @@
 |---|---|---|
 | [MarkupRegistry.RegisterMarkups](../../Runtime/Postprocess/Registry/MarkupRegistry.cs) | 默认在场景加载前扫描 Assembly-CSharp 和运行时程序集，也支持显式指定程序集。过滤抽象类型、接口、开放泛型定义和非 Sink。类型加载部分失败时保留可加载类型 | 显式重建先清空静态表。标签、属性、方法及分类型委托分表存储，一个成员的元数据分散在多张表中 |
 | RegisterProperties、RegisterMethods、RegisterParams | 校验特性和 CLR 类型，生成属性读写与方法调用委托。属性须可读写且无索引，方法须返回 void | 属性委托按类型分表，方法参数信息和调用委托分开保存 |
-| [SemanticAnalyzer](../../Runtime/Postprocess/AnalyseTree/SemanticAnalyzer.cs) | 判定标签归属、作用域、方法、参数名、重复值、类型和必填项，使用不变区域性转换数值。已转换的值进入 [MarkupBinding](../../Runtime/Postprocess/AnalyseTree/SemanticModel.cs) | 逐项查声明，检查默认值和缺失项时还会扫描声明。当前结果以名称和值保存，Build 仍需恢复到调用顺序 |
-| [ExecutionPlanBuilder](../../Runtime/Postprocess/Build&Execute/ExecutionPlanBuilder.cs) | 读取实例属性初值，为方法段准备位置参数和调用目标 | 仍依赖当前注册表，重新注册可能影响此前分析的结果 |
+| [SemanticAnalyzer](../../Runtime/Postprocess/Parsing/SemanticAnalyzer.cs) | 判定标签归属、作用域、方法、参数名、重复值、类型和必填项，使用不变区域性转换数值。已转换的值进入 [MarkupBinding](../../Runtime/Postprocess/Parsing/SemanticModel.cs) | 逐项查声明，检查默认值和缺失项时还会扫描声明。当前结果以名称和值保存，Build 仍需恢复到调用顺序 |
+| [ExecutionPlanBuilder](../../Runtime/Postprocess/Planning/ExecutionPlanBuilder.cs) | 读取实例属性初值，为方法段准备位置参数和调用目标 | 仍依赖当前注册表，重新注册可能影响此前分析的结果 |
 
 迁移重点是消除 Build 对当前注册表的依赖。语法解析器、TMP 排版和正式字符绑定的职责保持不变。
 
@@ -79,10 +79,10 @@
 
 | 覆盖面 | 现有回归入口 | 需要补的证据 |
 |---|---|---|
-| 注册与冲突 | [MarkupRegistryTests](../../Tests/Editor/MarkupRegistryTests.cs) | 验证别名与类型查询返回同一声明、对外只读、重名报错。重新注册后，旧绑定仍能构建并调用原方法，同一 AST 重新分析使用新声明 |
-| 语义与诊断 | [SemanticAnalyzerTests](../../Tests/Editor/SemanticAnalyzerTests.cs) | 对比新旧模型的剔除表、诊断顺序、范围、值和有效性。覆盖倒序命名、缺省形参、必填项、无效外层及同位置多条指令 |
-| 状态隔离 | [TextSegmentSchedulingTests](../../Tests/Editor/TextSegmentSchedulingTests.cs) | A 的配置速度为 2，运行中改到 3，跨等待后仍为 3。B 为 5，A 的配置仍为 2。取消、异常和清理后刷新文本，新实例从 2 开始 |
-| 开销归因 | [MarkupRegistryPerformanceTests](../../Tests/Editor/MarkupRegistryPerformanceTests.cs) 和 [完整更新夹具](../../Tests/Runtime/TextUpdatePerformanceTests.cs) | 分开测注册、转换、命名与位置调用、同步快照和多次恢复。记录调用数、分配次数、分配字节和总耗时，区分 Editor 与 Player |
+| 注册与冲突 | [MarkupRegistryTests](../../Tests/Editor/Registry/MarkupRegistryTests.cs) | 验证别名与类型查询返回同一声明、对外只读、重名报错。重新注册后，旧绑定仍能构建并调用原方法，同一 AST 重新分析使用新声明 |
+| 语义与诊断 | [SemanticAnalyzerTests](../../Tests/Editor/Parsing/SemanticAnalyzerTests.cs) | 对比新旧模型的剔除表、诊断顺序、范围、值和有效性。覆盖倒序命名、缺省形参、必填项、无效外层及同位置多条指令 |
+| 状态隔离 | [TextSegmentSchedulingTests](../../Tests/Editor/Execution/TextSegmentSchedulingTests.cs) | A 的配置速度为 2，运行中改到 3，跨等待后仍为 3。B 为 5，A 的配置仍为 2。取消、异常和清理后刷新文本，新实例从 2 开始 |
+| 开销归因 | [MarkupRegistryPerformanceTests](../../Tests/Editor/Performance/MarkupRegistryPerformanceTests.cs) 和 [完整更新夹具](../../Tests/Runtime/Performance/TextUpdatePerformanceTests.cs) | 分开测注册、转换、命名与位置调用、同步快照和多次恢复。记录调用数、分配次数、分配字节和总耗时，区分 Editor 与 Player |
 
 验收时分别统计名称解析、输入转换、参数数组创建和属性初值读取次数。Build 和执行阶段不再解析参数名或重建位置数组。每个需要正文配置的实例只读取一次属性基线。
 

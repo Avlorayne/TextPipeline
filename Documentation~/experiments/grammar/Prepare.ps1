@@ -1,9 +1,9 @@
 # Generate an Editor-only copy of the current parser. Run with Unity idle.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$syntax = Join-Path $root 'Runtime/Postprocess/AnalyseTree'
+$syntax = Join-Path $root 'Runtime/Postprocess/Parsing'
 $runtime = Join-Path $syntax 'GeneratedGrammarProbe.cs'
-$tests = Join-Path $root 'Tests/Editor/GeneratedGrammarProbeTests.cs'
+$tests = Join-Path $root 'Tests/Editor/Parsing/GeneratedGrammarProbeTests.cs'
 foreach ($path in @($runtime, $tests)) {
     if ((Test-Path -LiteralPath $path) -or (Test-Path -LiteralPath "$path.meta")) {
         throw "Probe output exists: $path"

@@ -1,7 +1,7 @@
 ﻿{
   "name": "com.dotline.textpipeline",
   "displayName": "Text Pipeline",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "unity": "2022.3",
   "description": "面向 TextMeshPro 的标记语言后处理管线：以类 HTML 的标签声明文本效果，经解析树构建与依赖注入驱动 ITextSink 执行。",
   "dependencies": {
@@ -11,7 +11,7 @@
   "samples": [
     {
       "displayName": "Effects Demo",
-      "description": "A playable scene demonstrating visual effects, scope, property injection and segment scheduling.",
+      "description": "A playable 2.1.0 demo covering visual effects, playback speed, dynamic font scaling, three-phase modes with exit fade transitions, scope isolation, scheduling, preprocessing, and live diagnostics.",
       "path": "Samples~/Effects Demo"
     }
   ]

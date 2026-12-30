@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using TextPipeline.Postprocess;
 using TMPro;
@@ -5,22 +6,19 @@ using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>
-    /// Playground 专用的只读诊断与语法树摘要面板。
-    /// 用独立的 TMP 标签预览分析结果，避免改写正在渲染的文本和网格。
-    /// </summary>
-    internal sealed class DemoDiagnosticsPanel
+    /// <summary>Playground 专用的只读诊断与 AST 摘要面板。</summary>
+    internal sealed class DemoDiagnosticsPanel : IDisposable
     {
         private readonly TMP_Text _summaryText;
         private readonly TMP_Text _bodyText;
-        private TextMeshProUGUI _preview;
         private readonly StringBuilder _builder = new(512);
+        private TextMeshProUGUI _preview;
 
         public DemoDiagnosticsPanel(Transform parent)
         {
             var box = DemoUiFactory.CreatePanel("Diagnostics Panel", parent, DemoTheme.Surface);
             DemoUiFactory.AddVerticalLayout(box.gameObject, padding: 10, spacing: 6);
-            DemoUiFactory.SetLayout(box.gameObject, minHeight: 156f, prefHeight: 170f, flexHeight: 0f);
+            DemoUiFactory.SetLayout(box.gameObject, minHeight: 152f, prefHeight: 168f, flexHeight: 0f);
 
             var header = DemoUiFactory.CreateRect("Header", box.transform);
             DemoUiFactory.AddHorizontalLayout(header, spacing: 8);
@@ -35,29 +33,12 @@ namespace TextPipeline.Samples
 
             var (scroll, content) = DemoUiFactory.CreateScrollView("Diagnostics Scroll", box.transform,
                 contentPadding: 6, contentSpacing: 4, bgColor: DemoTheme.InputBg);
-            DemoUiFactory.SetLayout(scroll.gameObject, minHeight: 112f, flexHeight: 1f);
+            DemoUiFactory.SetLayout(scroll.gameObject, minHeight: 108f, flexHeight: 1f);
 
             _bodyText = DemoUiFactory.CreateText("Body", content,
-                "Click Apply or load a preset to inspect preprocessing, AST nodes, and recovery diagnostics.",
+                "Click Apply or load a preset to inspect preprocessing, AST counts, and diagnostics.",
                 12f, DemoTheme.TraceText, FontStyles.Normal, TextAlignmentOptions.TopLeft,
                 richText: true, wordWrap: true);
-        }
-
-        private SemanticModel AnalysePreview(string source, TMP_Text display)
-        {
-            if (_preview == null)
-            {
-                var rect = DemoUiFactory.CreateRect("Analysis Preview", _summaryText.transform);
-                _preview = rect.AddComponent<TextMeshProUGUI>();
-                _preview.enabled = false;
-            }
-            _preview.font = display.font;
-            _preview.spriteAsset = display.spriteAsset;
-            _preview.richText = display.richText;
-            _preview.parseCtrlCharacters = display.parseCtrlCharacters;
-            _preview.enableWordWrapping = false;
-            _preview.overflowMode = TextOverflowModes.Overflow;
-            return TextInfoMarkupParser.Analyse(source, _preview.GetTextInfo(source)).Model;
         }
 
         public void Inspect(string rawInput, string preprocessed, TMP_Text display, string runtimeError = null)
@@ -68,15 +49,16 @@ namespace TextPipeline.Samples
             {
                 analysis = AnalysePreview(preprocessed, display);
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
                 runtimeError ??= "Analysis preview: " + ex.Message;
             }
+
             int blocks = 0, markers = 0, contents = 0;
             if (analysis != null)
                 CountNodes(analysis.Tree.Root, out blocks, out markers, out contents);
 
-            var diagCount = analysis?.Diagnostics.Count ?? 0;
+            int diagCount = analysis?.Diagnostics.Count ?? 0;
             if (!string.IsNullOrEmpty(runtimeError))
                 _summaryText.text = "<color=#FDA4AF>RUNTIME ERROR</color>";
             else if (analysis == null)
@@ -89,14 +71,14 @@ namespace TextPipeline.Samples
             _builder.Clear();
             if (!string.IsNullOrEmpty(runtimeError))
             {
-                _builder.Append("<color=#FDA4AF><b>Runtime Exception:</b> ").Append(EscapeRichText(runtimeError))
-                    .Append("</color>\n\n");
+                _builder.Append("<color=#FDA4AF><b>Runtime Exception:</b> ")
+                    .Append(EscapeRichText(runtimeError)).Append("</color>\n\n");
             }
 
             if (diagCount > 0)
             {
-                _builder.Append("<color=#FCD34D><b>Preview Diagnostics:</b></color>\n");
-                for (var i = 0; i < diagCount; i++)
+                _builder.Append("<color=#FCD34D><b>Diagnostics:</b></color>\n");
+                for (int i = 0; i < diagCount; i++)
                 {
                     var d = analysis.Diagnostics[i];
                     _builder.Append("  - [").Append(d.Kind).Append("] @ ")
@@ -118,6 +100,33 @@ namespace TextPipeline.Samples
             _bodyText.text = _builder.ToString();
         }
 
+        public void Dispose()
+        {
+            if (_preview != null)
+            {
+                UnityEngine.Object.Destroy(_preview.gameObject);
+                _preview = null;
+            }
+        }
+
+        private SemanticModel AnalysePreview(string source, TMP_Text display)
+        {
+            if (_preview == null)
+            {
+                var go = DemoUiFactory.CreateRect("Analysis Preview", _summaryText.transform);
+                _preview = go.AddComponent<TextMeshProUGUI>();
+                _preview.enabled = false;
+            }
+
+            _preview.font = display.font;
+            _preview.spriteAsset = display.spriteAsset;
+            _preview.richText = display.richText;
+            _preview.parseCtrlCharacters = display.parseCtrlCharacters;
+            _preview.enableWordWrapping = false;
+            _preview.overflowMode = TextOverflowModes.Overflow;
+            return TextInfoMarkupParser.Analyse(source, _preview.GetTextInfo(source)).Model;
+        }
+
         private static void CountNodes(BlockNode node, out int blocks, out int markers, out int contents)
         {
             blocks = 0;
@@ -127,9 +136,9 @@ namespace TextPipeline.Samples
             {
                 switch (child)
                 {
-                    case BlockNode b:
+                    case BlockNode childBlock:
                         blocks++;
-                        CountNodes(b, out var cb, out var cm, out var cc);
+                        CountNodes(childBlock, out int cb, out int cm, out int cc);
                         blocks += cb;
                         markers += cm;
                         contents += cc;
@@ -145,9 +154,6 @@ namespace TextPipeline.Samples
         }
 
         private static string EscapeRichText(string value)
-        {
-            if (string.IsNullOrEmpty(value)) return string.Empty;
-            return value.Replace("<", "&lt;").Replace(">", "&gt;");
-        }
+            => string.IsNullOrEmpty(value) ? string.Empty : value.Replace("<", "&lt;").Replace(">", "&gt;");
     }
 }

@@ -14,7 +14,7 @@
 | Attributes | 声明标签、可写属性与方法参数 | Contracts 提供只读配置契约 |
 | Postprocess / AnalyseTree | 建树、查注册表、绑定字符 | Syntax、Semantic、Binding 分别产出结果 |
 | Postprocess / Registry | 注册、转换辅助、反复注入属性 | Semantic 解析契约，Execution 使用已绑定的调用信息 |
-| Postprocess / Build&Execute | 分配、缓存、收集段、启动效果 | Construction 生成分阶段序列与实例容器，Execution 逐帧推进 |
+| Postprocess / Planning、Execution | 分配、缓存、收集段、启动效果 | Planning 生成分阶段序列与实例容器，Execution 逐帧推进 |
 | 配置与示例 | 规定启动顺序，演示旧生命周期 | 移除类型优先级，示例与测试验证阶段及嵌套顺序 |
 
 ### 一次换文的数据流
@@ -94,7 +94,7 @@ flowchart TD
 
 **验收**　同键多个段共用一个实例，完成状态独立。跨刷新重新创建，禁用后紧接销毁也只能释放一次。
 
-## 3　Postprocess/AnalyseTree · 语法、语义与字符绑定
+## 3　Postprocess/Parsing · 语法、语义与字符绑定
 
 ### 3.1　AnalyseTreeNode 与解析器 → Syntax
 
@@ -114,7 +114,7 @@ flowchart TD
 
 **保留完整的语法结构。** 已注册但契约无效的标签仍剔除标记、保留正文并报告诊断。跳过其自身效果，继续处理子节点，沿用有效祖先的作用域与属性。已注册类型的未知方法也按此规则处理。
 
-**诊断**　[SemanticAnalyzerTests](../../Tests/Editor/SemanticAnalyzerTests.cs) 已覆盖 `<required>bad</required>`。注册 required 后只报缺失 title，配对正确的结束标记不会产生额外诊断。已注册标签的孤立结束标记报告诊断并剔除，其余原文放行。
+**诊断**　[SemanticAnalyzerTests](../../Tests/Editor/Parsing/SemanticAnalyzerTests.cs) 已覆盖 `<required>bad</required>`。注册 required 后只报缺失 title，配对正确的结束标记不会产生额外诊断。已注册标签的孤立结束标记报告诊断并剔除，其余原文放行。
 
 例如 `<required : title = "ok">A<required>B</required>C</required>` 显示 `ABC`。外层覆盖 `[0, 3)`，无效内层占 `[1, 2)`，B 仍参与外层效果。
 
@@ -146,7 +146,7 @@ flowchart TD
 
 保留 `TextSegmentSchedulingTests` 的交错隔离断言。段 A 从速度 2 加速到 3，跨帧后当前速度仍为 3，标签配置仍为 2，段 B 仍为 5。刷新文本后段 A 重新从 2 开始。
 
-## 5　Postprocess/Build&Execute · 实例构建、回收与执行
+## 5　Postprocess/Planning 与 Postprocess/Execution · 实例构建、回收与执行
 
 ### 5.1　InstanceTreeBuilder 与 Visit → Construction
 

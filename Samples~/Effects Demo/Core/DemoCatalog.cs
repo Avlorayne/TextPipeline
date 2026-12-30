@@ -6,15 +6,14 @@ namespace TextPipeline.Samples
     public enum DemoTab
     {
         Overview,
+        Lifecycle,
         VisualEffects,
-        ScopeAndNesting,
-        Scheduling,
-        Preprocessing,
-        ComboDialogue,
+        ScopeAndProbe,
+        SchedulingAndPreprocess,
         Playground
     }
 
-    /// <summary>Playground 可直接载入的预设条目。</summary>
+    /// <summary>Playground 可一键载入的预设。</summary>
     public readonly struct PlaygroundPreset
     {
         public readonly string Name;
@@ -34,18 +33,17 @@ namespace TextPipeline.Samples
         }
     }
 
-    /// <summary>集中维护演示分类文案与 Playground 预设，避免散落在 UI 构建逻辑中。</summary>
+    /// <summary>集中维护演示分类文案与 Playground 预设。</summary>
     public static class DemoCatalog
     {
         public static readonly (DemoTab tab, string title, string subtitle)[] Tabs =
         {
-            (DemoTab.Overview, "Overview", "Tour of dual hosts, 9 demo sinks, and preprocessing."),
-            (DemoTab.VisualEffects, "Visual Effects", "typer, wave, shake (nested), rainbow, and sync highlight."),
-            (DemoTab.ScopeAndNesting, "Scope & Lifetime", "Compare scope = 0 vs scope = 1 instances and audit properties."),
-            (DemoTab.Scheduling, "Scheduling", "Serial segment sequencing vs parallel progress."),
-            (DemoTab.Preprocessing, "Preprocessing", "ITextSource chain order overriding reverse component attachment."),
-            (DemoTab.ComboDialogue, "Combo Dialogue", "5 non-conflicting sinks composed on one TMP object."),
-            (DemoTab.Playground, "Playground", "Live markup editor, host switcher, and parse diagnostics.")
+            (DemoTab.Overview, "Overview", "Dual hosts, 8 compact 2.0.0 sinks, and preprocessing."),
+            (DemoTab.Lifecycle, "Modes & Exit", "appearance, persistence, disappearance, PlaybackSpeed, Skip, Stop, Redraw."),
+            (DemoTab.VisualEffects, "Visual Effects", "typer, fade, wave, nested shake, rainbow, highlight, and dynamic scaling."),
+            (DemoTab.ScopeAndProbe, "Scope & Probe", "Instance isolation by (type, scope, mode) and all 4 value types."),
+            (DemoTab.SchedulingAndPreprocess, "Flow & Sources", "Serial vs parallel reveal and ITextSource chain ordering."),
+            (DemoTab.Playground, "Playground", "Live markup editor, exit switching, speed, dynamic scaling, and diagnostics.")
         };
 
         public static string GetTitle(DemoTab tab)
@@ -68,27 +66,39 @@ namespace TextPipeline.Samples
             return new[]
             {
                 new PlaygroundPreset(
-                    "Combo Dialogue",
-                    "Combines Persistence highlight, wave, shake, and rainbow with an Appearance typer + pause.",
+                    "Combo 3-Phase",
+                    "Combines persistence effects, appearance typer + pause, and disappearance fade.",
                     config.combo,
                     false,
                     true),
                 new PlaygroundPreset(
+                    "Exit Transition",
+                    "Edit or press Switch to watch mode = disappearance fade out before replacing text.",
+                    config.exitMessageA,
+                    false,
+                    true),
+                new PlaygroundPreset(
                     "Nested Shake",
-                    "Same-tag nesting overrides intensity inside and restores outer intensity afterwards.",
+                    "Same-tag nesting overrides intensity inside and restores outer value afterwards.",
                     config.shake,
                     false,
                     false),
                 new PlaygroundPreset(
+                    "Dynamic Scaling",
+                    "Mixed <size> and base font size comparing UseDynamicScaling and ReferenceFontSize.",
+                    config.dynamicScaling,
+                    false,
+                    true),
+                new PlaygroundPreset(
                     "Sync Highlight",
-                    "Instant ITextSink coloring plus void single-marker note() call without coroutines.",
+                    "Instant Freeze(Colors32) coloring plus single-marker note().",
                     config.highlight,
                     false,
                     true),
                 new PlaygroundPreset(
-                    "Audit & Scopes",
-                    "Exercises String, Float, Int, Boolean, scope = 1, enabled = false, and mark().",
-                    config.audit,
+                    "Probe & Scopes",
+                    "Exercises String, Float, Int, Boolean, scope = 1, active = false, and mark().",
+                    config.probe,
                     false,
                     true),
                 new PlaygroundPreset(
@@ -98,9 +108,9 @@ namespace TextPipeline.Samples
                     true,
                     true),
                 new PlaygroundPreset(
-                    "Recovery Diagnostics",
-                    "Compare a preserved unknown tag, an invalid value and an implicitly closed block.",
-                    "<highlight : color = \"cyan\">Valid</highlight>  <unknown>keep me</unknown>  <wave : amplitude = \"bad\">bad arg</wave>  <shake : intensity = 4>unclosed",
+                    "Diagnostics Lab",
+                    "Hits Lexical (&), Syntax, Contextual (dup prop), Contract (mode & allowDefault), plus unknown tag.",
+                    "<highlight : color = \"cyan\">OK</highlight>  a & b  <unknown>kept</unknown>  <wave : speed = >syn</wave>  <wave | mode = Appearance>bad mode</wave>  <typer : pause(0)>req</typer>  <wave : speed = 1, speed = 2>dup</wave>  <shake : intensity = 4>unclosed",
                     false,
                     true)
             };

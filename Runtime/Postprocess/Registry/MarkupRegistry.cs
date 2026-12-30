@@ -28,6 +28,7 @@ namespace TextPipeline.Postprocess
                             !typeof(ITextSink).IsAssignableFrom(type) || _types.ContainsKey(type)) continue;
 
                         var names = new List<string>();
+                        var defaultModes = new Dictionary<string, ExecutionMode>(StringComparer.Ordinal);
                         foreach (var attribute in type.GetCustomAttributes<MarkupAttribute>(false))
                         {
                             if (!ValidName(attribute.Name))
@@ -35,15 +36,21 @@ namespace TextPipeline.Postprocess
                                 Debug.LogError($"Invalid markup name \"{attribute.Name}\" on {type.FullName}.");
                                 continue;
                             }
+                            if (!Enum.IsDefined(typeof(ExecutionMode), attribute.DefaultMode))
+                            {
+                                Debug.LogError($"Invalid default mode \"{attribute.DefaultMode}\" for markup \"{attribute.Name}\" on {type.FullName}.");
+                                continue;
+                            }
                             if (_names.TryGetValue(attribute.Name, out var previous))
                                 throw new InvalidOperationException(
                                     $"Duplicate markup '{attribute.Name}' on {previous.SinkType} and {type}.");
-                            if (names.Contains(attribute.Name)) throw Duplicate(type, "markup", attribute.Name);
+                            if (!defaultModes.TryAdd(attribute.Name, attribute.DefaultMode))
+                                throw Duplicate(type, "markup", attribute.Name);
                             names.Add(attribute.Name);
                         }
                         if (names.Count == 0) continue;
 
-                        var declaration = new MarkupDeclaration(type, names.ToArray(),
+                        var declaration = new MarkupDeclaration(type, names.ToArray(), defaultModes,
                             RegisterProperties(type), RegisterMethods(type));
                         _types.Add(type, declaration);
                         foreach (string name in names) _names.Add(name, declaration);

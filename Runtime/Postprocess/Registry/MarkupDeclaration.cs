@@ -6,18 +6,25 @@ namespace TextPipeline.Postprocess
     /// <summary>Shared by all aliases of one sink type in one registration batch.</summary>
     public sealed class MarkupDeclaration
     {
+        private readonly IReadOnlyDictionary<string, ExecutionMode> _defaultModes;
+
         public Type SinkType { get; }
         public IReadOnlyList<string> Names { get; }
         public IReadOnlyList<Property> Properties { get; }
         public IReadOnlyList<Method> Methods { get; }
 
-        internal MarkupDeclaration(Type type, string[] names, Property[] properties, Method[] methods)
+        internal MarkupDeclaration(Type type, string[] names, IReadOnlyDictionary<string, ExecutionMode> defaultModes,
+            Property[] properties, Method[] methods)
         {
             SinkType = type;
             Names = Array.AsReadOnly(names);
+            _defaultModes = defaultModes;
             Properties = Array.AsReadOnly(properties);
             Methods = Array.AsReadOnly(methods);
         }
+
+        /// <summary>Returns the default execution mode for a name in <see cref="Names"/>.</summary>
+        public ExecutionMode GetDefaultMode(string name) => _defaultModes[name];
 
         public Property? FindProperty(string name)
         {

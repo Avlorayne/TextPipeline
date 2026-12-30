@@ -10,17 +10,17 @@
   - `Documentation~/refactor-plan/build-execute-refactor-plan.md`
   - `Documentation~/testing.md`
 - **参与审查与测试的模型**：本次连续审查会话中依次由 Claude Opus 5.5（前期代码与契约读取分析）、Claude Sonnet 5.5（续审规划）与 Gemini（补充测试编写、实机回归执行与最终报告撰写）接力完成。全程未修改任何生产代码、项目设置或已有测试断言。
-- **审查期间接口同步说明**：审查过程中原工作区将 Sink 公共接口从 `ISegmentSink` / `SegmentSink` 恢复命名为 `ITextSink`（`Runtime/Core/ITextSink.cs`）与 `TextSink`（`Runtime/Core/TextSink.cs`），补充测试已按最终实际 API 编译并验证。
+- **审查期间接口同步说明**：审查过程中原工作区将 Sink 公共接口从 `ISegmentSink` / `SegmentSink` 恢复命名为 `ITextSink`（`Runtime/Core/Contracts/ITextSink.cs`）与 `TextSink`（`Runtime/Core/Contracts/TextSink.cs`），补充测试已按最终实际 API 编译并验证。
 
 ### 受审核心模块
 
 | 模块 | 审查文件 |
 | --- | --- |
-| 构建与容器 | `Runtime/Postprocess/Build&Execute/ExecutionPlanBuilder.cs`、`ExecutionPlan.cs`、`SinkContainer.cs`、`TextSegment.cs`、`MethodSegment.cs` |
-| 执行与阶段驱动 | `Runtime/Postprocess/Build&Execute/Executor.cs`、`ExecutionStage.cs`、`ExecutionContext.cs`、`IExecutionUnit.cs` |
-| 渲染与通道固化 | `Runtime/Postprocess/Build&Execute/TextRenderState.cs` |
-| 语法与语义绑定 | `Runtime/Postprocess/AnalyseTree/MarkupGrammar.cs`、`SemanticAnalyzer.cs`、`SyntaxParser.cs`、`TextInfoMarkupParser.cs` |
-| 双宿主与公共入口 | `Runtime/Core/TextPipelinePostprocessor.cs`、`TextPipeline.cs`、`TextPipelineUGUI.cs`、`ITextSink.cs`、`TextSink.cs` |
+| 构建与容器 | `Runtime/Postprocess/Planning/ExecutionPlanBuilder.cs`、`ExecutionPlan.cs`、`SinkContainer.cs`、`TextSegment.cs`、`MethodSegment.cs` |
+| 执行与阶段驱动 | `Runtime/Postprocess/Execution/Executor.cs`、`ExecutionStage.cs`、`ExecutionContext.cs`、`IExecutionUnit.cs` |
+| 渲染与通道固化 | `Runtime/Postprocess/Execution/TextRenderState.cs` |
+| 语法与语义绑定 | `Runtime/Postprocess/Parsing/MarkupGrammar.cs`、`SemanticAnalyzer.cs`、`SyntaxParser.cs`、`TextInfoMarkupParser.cs` |
+| 双宿主与公共入口 | `Runtime/Core/Hosts/TextPipelinePostprocessor.cs`、`TextPipeline.cs`、`TextPipelineUGUI.cs`、`ITextSink.cs`、`TextSink.cs` |
 | 已有基线测试 | `ExecutionPlanBuilderTests.cs`、`ExecutionStageTests.cs`、`ExecutorTests.cs`、`TextRenderStateTests.cs`、`SegmentHostTests.cs`、`TextUpdateBindingTests.cs`、`TextPipelineLifecycleTests.cs`、`EffectsDemoTests.cs` |
 
 ---
@@ -29,9 +29,9 @@
 
 所有补充测试均写入现有测试程序集目录并附带对应 Unity `.meta` 文件，未改动任何已有测试与生产代码。
 
-### 2.1 EditMode 补充测试：`Tests/Editor/AuditBuildExecuteTests.cs`（13 个用例）
+### 2.1 EditMode 补充测试：`Tests/Editor/Execution/AuditBuildExecuteTests.cs`（13 个用例）
 
-附带 `.meta`：`Tests/Editor/AuditBuildExecuteTests.cs.meta`（属于 `TextPipeline.Editor.Tests`）。
+附带 `.meta`：`Tests/Editor/Execution/AuditBuildExecuteTests.cs.meta`（属于 `TextPipeline.Editor.Tests`）。
 
 | 用例名 | 验证目标（对应契约与盲区） |
 | --- | --- |
@@ -46,9 +46,9 @@
 | `Freeze_DuringNonSkipInterrupt_ThrowsInvalidOperationException(Replace / Disable / Destroy)` | 3 组参数验证非 `Skip` 中断回调中调用 `context.Freeze` 抛出 `InvalidOperationException`（仅 `Execute` 与 `Skip` 允许固化）。 |
 | `Freeze_EdgeCases_ZeroCountNoOp_ZeroChannelThrows_UsesOriginalGlyphMapping` | `channels == 0` 抛 `ArgumentOutOfRangeException`；`count == 0` 为安全空操作；即使 Sink 篡改了运行期 `characterInfo.isVisible` / `vertexIndex`，`Freeze` 仍基于 `Original` 映射安全固化且不污染其他通道（`Uv0`/`Uv2` 独立）。 |
 
-### 2.2 PlayMode 补充测试：`Tests/Runtime/AuditHostIntegrationTests.cs`（10 个用例）
+### 2.2 PlayMode 补充测试：`Tests/Runtime/Hosts/AuditHostIntegrationTests.cs`（10 个用例）
 
-附带 `.meta`：`Tests/Runtime/AuditHostIntegrationTests.cs.meta`（属于 `TextPipeline.Runtime.Tests`）。
+附带 `.meta`：`Tests/Runtime/Hosts/AuditHostIntegrationTests.cs.meta`（属于 `TextPipeline.Runtime.Tests`）。
 
 | 用例名 | 验证目标（对应契约与盲区） |
 | --- | --- |
@@ -89,9 +89,9 @@
 ### Finding 1（Low）：活跃 Unity 宿主销毁时 `InterruptReason.Destroy` 实际上不可达
 
 - **涉及文件与行号**：
-  - `Runtime/Core/TextPipeline.cs` L54-L64（`OnDisable` / `OnDestroy`）
-  - `Runtime/Core/TextPipelineUGUI.cs` L69-L79（`OnDisable` / `OnDestroy`）
-  - `Runtime/Postprocess/Build&Execute/Executor.cs` L173-L209（`Interrupt` / `DrainInterrupts`）
+  - `Runtime/Core/Hosts/TextPipeline.cs` L54-L64（`OnDisable` / `OnDestroy`）
+  - `Runtime/Core/Hosts/TextPipelineUGUI.cs` L69-L79（`OnDisable` / `OnDestroy`）
+  - `Runtime/Postprocess/Execution/Executor.cs` L173-L209（`Interrupt` / `DrainInterrupts`）
 - **最小复现**：
   1. 在 PlayMode 创建活跃且启用的 `TextPipeline` 或 `TextPipelineUGUI`，运行任意 `ITextSink`（例如 `AuditHostIntegrationTests.CrossHostIsolation_InterruptingOrDestroyingOneHostDoesNotAffectOther`）。
   2. 调用 `UnityEngine.Object.Destroy(gameObject)` 并等待一帧。
@@ -105,7 +105,7 @@
 ### Finding 2（Low）：`Disappearance` 阶段首轮 `DeltaTime` 非 0，与 `Persistence`/`Appearance` 首轮约定存在细微差异
 
 - **涉及文件与行号**：
-  - `Runtime/Postprocess/Build&Execute/Executor.cs` L114-L133（`Step` 与 `AdvanceExit`）
+  - `Runtime/Postprocess/Execution/Executor.cs` L114-L133（`Step` 与 `AdvanceExit`）
 - **最小复现**：
   1. 运行包含 `Persistence` 与 `Disappearance` 的计划（`ExecutorTests.NormalSwitch_PresentsExitOverPersistenceBeforeReleasingAndWriting` 或任意实机退场）。
   2. 在 `Disappearance` 的 `Execute(unit, context)` 中检查 `context.Iteration == 1` 时的 `context.DeltaTime`。
@@ -119,9 +119,9 @@
 ### Finding 3（Low）：双宿主在组件禁用态与销毁态调用 `SetOriginalText` 的行为不对称
 
 - **涉及文件与行号**：
-  - `Runtime/Core/TextPipeline.cs` L88-L107
-  - `Runtime/Core/TextPipelineUGUI.cs` L98-L121
-  - `Runtime/Core/TextPipelinePostprocessor.cs` L24-L28
+  - `Runtime/Core/Hosts/TextPipeline.cs` L88-L107
+  - `Runtime/Core/Hosts/TextPipelineUGUI.cs` L98-L121
+  - `Runtime/Core/Hosts/TextPipelinePostprocessor.cs` L24-L28
 - **最小复现**：
   1. **销毁态**：对已触发 `OnDestroy` 的 `TextPipeline` 调用 `SetOriginalText("x")`；对已触发 `OnDestroy` 的 `TextPipelineUGUI` 调用 `SetOriginalText("x")`。
   2. **禁用态**：在 PlayMode 将 `enabled = false` 后分别调用两者的 `SetOriginalText("<probe>x</probe>")`。

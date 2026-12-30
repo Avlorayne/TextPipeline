@@ -3,7 +3,8 @@ using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    [Markup("shake")]
+    /// <summary>每帧随机像素抖动（用于演示同标签嵌套覆盖与退出恢复）。</summary>
+    [Markup("shake", defaultMode: ExecutionMode.Persistence)]
     public sealed class ShakeSink : TextSink
     {
         [MarkupProperty("intensity", MarkupDataType.Float)]
@@ -16,8 +17,9 @@ namespace TextPipeline.Samples
             {
                 if (!glyph.isVisible) continue;
                 var vertices = segment.TextInfo.meshInfo[glyph.materialReferenceIndex].vertices;
-                var offset = new Vector3(Random.Range(-limit, limit), Random.Range(-limit, limit), 0);
-                for (int j = 0; j < 4; ++j) vertices[glyph.vertexIndex + j] += offset;
+                var offset = new Vector3(Random.Range(-limit, limit), Random.Range(-limit, limit), 0f);
+                for (int j = 0; j < 4; ++j)
+                    vertices[glyph.vertexIndex + j] += offset;
             }
         }
     }

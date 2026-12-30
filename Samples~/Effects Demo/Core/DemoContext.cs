@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using TextPipeline.Postprocess;
 using UnityEngine;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>示例运行日志的分类标签，便于在 Execution Trace 面板快速区分来源。</summary>
+    /// <summary>示例运行日志分类标签。</summary>
     public enum DemoTraceCategory
     {
         System,
@@ -15,10 +16,7 @@ namespace TextPipeline.Samples
         Diagnostic
     }
 
-    /// <summary>
-    /// 示例工程的运行时跟踪缓冲与事件总线。
-    /// 使用有界队列防止长时播放产生无限内存增长，并可按需同步输出到 Unity Console。
-    /// </summary>
+    /// <summary>有界事件跟踪缓冲，供右侧 Execution Trace 面板显示并按需镜像到 Console。</summary>
     public static class DemoTrace
     {
         private const int DefaultCapacity = 120;
@@ -79,16 +77,13 @@ namespace TextPipeline.Samples
         }
     }
 
-    /// <summary>
-    /// 动态记录任意 <c>LifetimeSink</c> 实例的编号、启动次数、累计存活时长与运行状态。
-    /// 相比旧示例硬编码 <c>scope 0</c> / <c>scope 1</c>，这里支持任意标签动态登记，并按脏标记构建展示文本。
-    /// </summary>
+    /// <summary>动态登记 <see cref="ProbeSink"/> 实例的编号、阶段、存活时长与状态。</summary>
     public static class DemoLifetimeTracker
     {
         private struct Entry
         {
             public int InstanceId;
-            public int Run;
+            public ExecutionMode Mode;
             public float Age;
             public bool Running;
         }
@@ -96,7 +91,7 @@ namespace TextPipeline.Samples
         private static readonly List<string> Order = new();
         private static readonly Dictionary<string, Entry> Entries = new(StringComparer.Ordinal);
         private static readonly StringBuilder Builder = new(256);
-        private static string _cachedSummary = "No lifetime instances active yet.";
+        private static string _cachedSummary = "No probe instances active yet.";
         private static bool _dirty;
 
         public static int Version { get; private set; }
@@ -105,14 +100,14 @@ namespace TextPipeline.Samples
         {
             Order.Clear();
             Entries.Clear();
-            _cachedSummary = "No lifetime instances active yet.";
+            _cachedSummary = "No probe instances active yet.";
             _dirty = false;
             Version++;
         }
 
         public static void MarkAllStopped()
         {
-            for (var i = 0; i < Order.Count; i++)
+            for (int i = 0; i < Order.Count; i++)
             {
                 var key = Order[i];
                 var entry = Entries[key];
@@ -123,7 +118,7 @@ namespace TextPipeline.Samples
             MarkDirty();
         }
 
-        public static void Report(string label, int instanceId, int run, float age, bool running)
+        public static void Report(string label, int instanceId, ExecutionMode mode, float age, bool running)
         {
             if (string.IsNullOrEmpty(label))
                 label = "default";
@@ -134,7 +129,7 @@ namespace TextPipeline.Samples
             Entries[label] = new Entry
             {
                 InstanceId = instanceId,
-                Run = run,
+                Mode = mode,
                 Age = age,
                 Running = running
             };
@@ -147,23 +142,25 @@ namespace TextPipeline.Samples
 
             if (Order.Count == 0)
             {
-                _cachedSummary = "No lifetime instances active yet.";
+                _cachedSummary = "No probe instances active yet.";
                 _dirty = false;
                 return _cachedSummary;
             }
 
             Builder.Clear();
-            for (var i = 0; i < Order.Count; i++)
+            for (int i = 0; i < Order.Count; i++)
             {
                 var label = Order[i];
                 var entry = Entries[label];
                 if (i > 0) Builder.Append('\n');
 
-                var status = entry.Running ? "<color=#5EEAD4>RUNNING</color>" : "<color=#FDA4AF>STOPPED</color>";
+                var status = entry.Running
+                    ? "<color=#5EEAD4>RUNNING</color>"
+                    : "<color=#FDA4AF>STOPPED</color>";
                 Builder.Append("<b>").Append(label).Append("</b>  #")
                     .Append(entry.InstanceId)
-                    .Append("   run ").Append(entry.Run)
-                    .Append("   age ").Append(entry.Age.ToString("0.0")).Append("s   ")
+                    .Append("   [").Append(entry.Mode).Append("]   ")
+                    .Append("age ").Append(entry.Age.ToString("0.0")).Append("s   ")
                     .Append(status);
             }
 

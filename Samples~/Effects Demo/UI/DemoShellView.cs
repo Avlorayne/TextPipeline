@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -9,102 +10,77 @@ using UnityEngine.UI;
 namespace TextPipeline.Samples
 {
     /// <summary>
-    /// 负责构建与驱动整个 Effects Demo 界面外壳：
-    /// 顶部操作栏、左侧分组导航、中间 Showcase / Playground 视图与右侧 Execution Trace 抽屉。
+    /// Effects Demo 精简 UI 外壳：管理顶部操作栏、左侧导航、页签容器、Playground 交互与右侧 Execution Trace。
     /// </summary>
-    internal sealed class DemoShellView
+    internal sealed class DemoShellView : IDisposable
     {
-        private readonly EffectsDemoBootstrap _host;
-        private readonly MonoBehaviour _runner;
+        private static readonly float[] SpeedPresets = { 0f, 0.5f, 1f, 2f, 4f };
+        private static readonly float[] PlaygroundFontSizes = { 16f, 22f, 40f };
 
-        private readonly Dictionary<DemoTab, TabPage> _pages = new();
+        private readonly EffectsDemoBootstrap _host;
+        private readonly DemoPageBuilder _pageBuilder;
+        private readonly PlaygroundPreset[] _presets;
+
+        private readonly Dictionary<DemoTab, DemoTabPage> _pages = new();
         private readonly Dictionary<DemoTab, Button> _navButtons = new();
         private readonly Dictionary<DemoTab, Image> _navIndicators = new();
+        private readonly List<(float speed, Button button)> _speedButtons = new();
+        private readonly List<(float size, Button button)> _playgroundFontSizeButtons = new();
 
         private Canvas _canvas;
         private TMP_Text _headerTitle;
         private TMP_Text _headerSubtitle;
-        private Button _consoleToggleButton;
+        private TMP_Text _speedLabel;
+        private Button _consoleToggleBtn;
         private TMP_Text _consoleToggleLabel;
+        private float _currentSpeed = 1f;
+        private float _lastObservedInspectorSpeed = 1f;
+        private bool _currentUseDynamicScaling;
+        private float _currentReferenceFontSize = 40f;
+        private bool _lastObservedInspectorScaling;
+        private float _lastObservedInspectorRefSize = 40f;
+        private float _playgroundFontSize = 22f;
 
         private TMP_Text _traceText;
         private TMP_Text _traceCountText;
         private ScrollRect _traceScroll;
         private bool _traceDirty;
-
-        private TMP_Text _lifetimeSummaryText;
         private int _lastLifetimeVersion = -1;
         private Coroutine _scopeReplayRoutine;
         private Coroutine _tabActivationRoutine;
-
-        private readonly List<TMP_Text> _preprocessStep1Texts = new();
-        private readonly List<TMP_Text> _preprocessStep2Texts = new();
-        private readonly List<DemoVariablesSource> _preprocessVariables = new();
-        private TMP_InputField _preprocessPlayerInput;
-
-        private PipelineCardHandle _lifetimeCard;
         private DemoTab _activeTab = DemoTab.Overview;
 
         // Playground 控件
         private TMP_InputField _playgroundInput;
         private TMP_InputField _playgroundPlayerInput;
+        private TMP_InputField _playgroundSpeedInput;
+        private TMP_InputField _playgroundRefSizeInput;
+        private Button _playgroundScalingBtn;
+        private TMP_Text _playgroundScalingLabel;
         private TextPipelineUGUI _playgroundUgui;
-        private TextPipeline _playgroundComponentPipeline;
+        private TextPipeline _playgroundComponent;
         private DemoVariablesSource _playgroundUguiVars;
         private DemoVariablesSource _playgroundCompVars;
         private Button _hostUguiBtn;
         private Button _hostCompBtn;
-        private Button _preprocessToggleBtn;
-        private TMP_Text _preprocessToggleLabel;
+        private Button _preprocessBtn;
+        private TMP_Text _preprocessLabel;
         private DemoDiagnosticsPanel _diagnostics;
-        private bool _playgroundUseUGUI = true;
-        private bool _playgroundUsePreprocess;
-        private PlaygroundPreset[] _presets;
-
-        private sealed class PipelineCardHandle
-        {
-            public ITextPipeline Pipeline;
-            public TMP_Text Text;
-            public DemoVariablesSource Variables;
-            public TMP_InputField SnippetField;
-            public Func<string> MarkupProvider;
-            public bool UseUGUI;
-            public Action AfterReplay;
-
-            public void Replay(string playerName)
-            {
-                if (Pipeline == null) return;
-                if (Variables != null) Variables.playerName = playerName;
-                var authored = MarkupProvider != null ? MarkupProvider() : string.Empty;
-                if (SnippetField != null && SnippetField.text != authored)
-                    SnippetField.text = authored;
-                if (UseUGUI && Text != null)
-                    Text.text = authored;
-                else
-                    Pipeline.SetOriginalTextSimply(authored);
-                AfterReplay?.Invoke();
-            }
-
-            public void Refresh()
-            {
-                Pipeline?.Refresh();
-                AfterReplay?.Invoke();
-            }
-        }
-
-        private sealed class TabPage
-        {
-            public GameObject Root;
-            public RectTransform Content;
-            public readonly List<PipelineCardHandle> Cards = new();
-            public bool HasActivatedOnce;
-        }
+        private bool _useUGUI = true;
+        private bool _usePreprocess;
+        private bool _exitToggleB;
 
         public DemoShellView(EffectsDemoBootstrap host)
         {
             _host = host;
-            _runner = host;
             _presets = DemoCatalog.BuildPresets(host);
+            _pageBuilder = new DemoPageBuilder(
+                host,
+                SelectTab,
+                LoadIntoPlayground,
+                StartScopeReplay,
+                enabled => TrySetEffectScaling(enabled, _currentReferenceFontSize, log: true),
+                refSize => TrySetEffectScaling(_currentUseDynamicScaling, refSize, log: true));
         }
 
         public IEnumerator BuildAsync(DemoTab initialTab)
@@ -114,41 +90,59 @@ namespace TextPipeline.Samples
             DemoTrace.LogToConsole = _host.logTraceToConsole;
             DemoTrace.Changed += OnTraceChanged;
 
-            BuildCanvas();
-            // 等待一帧让 Overlay Canvas 完成初始尺寸计算，避免 TMP 首帧在 0 宽度下排版。
-            yield return null;
+            BuildCanvasShell();
+            if (!TrySetPlaybackSpeed(_host.playbackSpeed, log: false))
+                TrySetPlaybackSpeed(1f, log: false);
+            if (!TrySetEffectScaling(_host.useDynamicScaling, _host.referenceFontSize, log: false))
+                TrySetEffectScaling(_host.useDynamicScaling, 40f, log: false);
+            yield return null; // 等待 Overlay Canvas 完成首帧尺寸计算。
 
-            BuildRootLayout();
-            UpdateConsoleToggleVisual();
             SelectTab(initialTab);
             FlushTrace();
         }
 
-        public void Dispose()
-        {
-            DemoTrace.Changed -= OnTraceChanged;
-            CancelScopeReplay();
-        }
-
         public void Tick()
         {
+            if (!_host.playbackSpeed.Equals(_lastObservedInspectorSpeed))
+                TrySetPlaybackSpeed(_host.playbackSpeed, log: true);
+
+            if (_host.useDynamicScaling != _lastObservedInspectorScaling ||
+                !_host.referenceFontSize.Equals(_lastObservedInspectorRefSize))
+                TrySetEffectScaling(_host.useDynamicScaling, _host.referenceFontSize, log: true);
+
             if (_traceDirty)
             {
                 _traceDirty = false;
                 FlushTrace();
             }
 
-            if (_lifetimeSummaryText != null && _lastLifetimeVersion != DemoLifetimeTracker.Version)
+            if (_pageBuilder.ProbeSummaryText != null && _lastLifetimeVersion != DemoLifetimeTracker.Version)
             {
                 _lastLifetimeVersion = DemoLifetimeTracker.Version;
-                _lifetimeSummaryText.text = DemoLifetimeTracker.BuildSummary();
+                _pageBuilder.ProbeSummaryText.text = DemoLifetimeTracker.BuildSummary();
             }
         }
 
-        private void BuildCanvas()
+        public void Dispose()
         {
-            var canvasGo = new GameObject("Effects Demo Canvas", typeof(RectTransform),
-                typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            DemoTrace.Changed -= OnTraceChanged;
+            CancelScopeReplay();
+            _diagnostics?.Dispose();
+            _diagnostics = null;
+            if (_canvas != null)
+            {
+                UnityEngine.Object.Destroy(_canvas.gameObject);
+                _canvas = null;
+            }
+        }
+
+        private void BuildCanvasShell()
+        {
+            if (UnityEngine.Object.FindObjectOfType<EventSystem>() == null)
+                new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+
+            var canvasGo = new GameObject("Demo Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            canvasGo.transform.SetParent(_host.transform, false);
             _canvas = canvasGo.GetComponent<Canvas>();
             _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
 
@@ -157,748 +151,605 @@ namespace TextPipeline.Samples
             scaler.referenceResolution = new Vector2(1280f, 720f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            if (UnityEngine.Object.FindObjectOfType<EventSystem>() == null)
-                new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
-
-            var bg = DemoUiFactory.CreatePanel("Background", canvasGo.transform, DemoTheme.Background);
+            var bg = DemoUiFactory.CreatePanel("Background", _canvas.transform, DemoTheme.Background);
             DemoUiFactory.Stretch(bg.rectTransform);
+
+            BuildHeader(bg.transform);
+            BuildBody(bg.transform);
+            UpdateConsoleVisual();
+            UpdatePlaygroundToggles();
         }
 
-        private void BuildRootLayout()
+        private void BuildHeader(Transform parent)
         {
-            var root = DemoUiFactory.CreateRect("Shell", _canvas.transform);
-            DemoUiFactory.Stretch(root.GetComponent<RectTransform>());
-            DemoUiFactory.AddVerticalLayout(root, padding: (int)DemoTheme.OuterPadding, spacing: DemoTheme.Gap);
+            var bar = DemoUiFactory.CreatePanel("Header", parent, DemoTheme.Surface);
+            var rect = bar.rectTransform;
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(1f, 1f);
+            rect.pivot = new Vector2(0.5f, 1f);
+            rect.offsetMin = new Vector2(DemoTheme.OuterPadding, -(DemoTheme.OuterPadding + DemoTheme.HeaderHeight));
+            rect.offsetMax = new Vector2(-DemoTheme.OuterPadding, -DemoTheme.OuterPadding);
+            DemoUiFactory.AddHorizontalLayout(bar.gameObject, padding: 12, spacing: 10);
 
-            BuildHeader(root.transform);
+            var titles = DemoUiFactory.CreateRect("Titles", bar.transform);
+            DemoUiFactory.AddVerticalLayout(titles, spacing: 1);
+            DemoUiFactory.SetLayout(titles, flexWidth: 1f);
+            _headerTitle = DemoUiFactory.CreateText("Title", titles.transform, "Effects Demo", 17f, DemoTheme.TextPrimary, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, false, false);
+            _headerSubtitle = DemoUiFactory.CreateText("Subtitle", titles.transform, "", 11.5f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.MidlineLeft, false, false);
 
-            var body = DemoUiFactory.CreateRect("Body", root.transform);
-            DemoUiFactory.AddHorizontalLayout(body, padding: 0, spacing: DemoTheme.Gap);
-            DemoUiFactory.SetLayout(body, flexHeight: 1f, flexWidth: 1f);
+            BuildHeaderSpeedControls(bar.transform);
+            DemoUiFactory.CreateButton(bar.transform, "Replay Tab", ReplayActiveTab, DemoTheme.ButtonActive);
+            DemoUiFactory.CreateButton(bar.transform, "Refresh", RefreshActiveTab, DemoTheme.ButtonBg);
+            _consoleToggleBtn = DemoUiFactory.CreateButton(bar.transform, "Console: OFF", ToggleConsole, DemoTheme.CardAlt);
+            _consoleToggleLabel = _consoleToggleBtn.GetComponentInChildren<TMP_Text>();
+            DemoUiFactory.CreateButton(bar.transform, "Clear Trace", DemoTrace.Clear, DemoTheme.CardAlt);
+        }
+
+        private void BuildHeaderSpeedControls(Transform parent)
+        {
+            var speedGroup = DemoUiFactory.CreatePanel("Speed Group", parent, DemoTheme.InputBg);
+            DemoUiFactory.AddHorizontalLayout(speedGroup.gameObject, padding: 4, spacing: 4, alignment: TextAnchor.MiddleCenter);
+            DemoUiFactory.SetLayout(speedGroup.gameObject, flexWidth: 0f, flexHeight: 0f);
+
+            _speedLabel = DemoUiFactory.CreateText("Speed Label", speedGroup.transform, "Speed 1x",
+                10.5f, DemoTheme.TextSecondary, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, false, false);
+            DemoUiFactory.SetLayout(_speedLabel.gameObject, minWidth: 72f, prefWidth: 72f, flexWidth: 0f);
+
+            _speedButtons.Clear();
+            foreach (float preset in SpeedPresets)
+            {
+                float captured = preset;
+                var btn = DemoUiFactory.CreateButton(speedGroup.transform, FormatSpeed(preset),
+                    () => TrySetPlaybackSpeed(captured, log: true),
+                    DemoTheme.CardAlt,
+                    minWidth: Mathf.Approximately(preset, 0.5f) ? 42f : 32f,
+                    height: 24f,
+                    fontSize: 11f);
+                _speedButtons.Add((preset, btn));
+            }
+        }
+
+        private void BuildBody(Transform parent)
+        {
+            var body = DemoUiFactory.CreateRect("Body", parent);
+            var bodyRect = body.GetComponent<RectTransform>();
+            DemoUiFactory.Stretch(bodyRect,
+                left: DemoTheme.OuterPadding,
+                bottom: DemoTheme.OuterPadding,
+                right: DemoTheme.OuterPadding,
+                top: DemoTheme.OuterPadding + DemoTheme.HeaderHeight + DemoTheme.Gap);
+            DemoUiFactory.AddHorizontalLayout(body, spacing: DemoTheme.Gap);
 
             BuildSidebar(body.transform);
             BuildCenterHost(body.transform);
             BuildTraceDrawer(body.transform);
         }
 
-        private void BuildHeader(Transform parent)
-        {
-            var bar = DemoUiFactory.CreatePanel("Header Bar", parent, DemoTheme.Surface);
-            DemoUiFactory.AddHorizontalLayout(bar.gameObject, padding: 12, spacing: 10, alignment: TextAnchor.MiddleLeft);
-            DemoUiFactory.SetLayout(bar.gameObject, minHeight: DemoTheme.HeaderHeight, prefHeight: DemoTheme.HeaderHeight,
-                flexHeight: 0f);
-
-            var titleGroup = DemoUiFactory.CreateRect("Title Group", bar.transform);
-            DemoUiFactory.AddVerticalLayout(titleGroup, padding: 0, spacing: 2, alignment: TextAnchor.MiddleLeft);
-            DemoUiFactory.SetLayout(titleGroup, flexWidth: 1f);
-
-            _headerTitle = DemoUiFactory.CreateText("Title", titleGroup.transform,
-                "TEXT PIPELINE  /  EFFECTS DEMO", 18f, DemoTheme.TextPrimary, FontStyles.Bold,
-                TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-            _headerSubtitle = DemoUiFactory.CreateText("Subtitle", titleGroup.transform,
-                "", 12f, DemoTheme.TextSecondary, FontStyles.Normal,
-                TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-
-            DemoUiFactory.CreateButton(bar.transform, "Replay Tab", ReplayCurrentTab,
-                DemoTheme.ButtonActive, minWidth: 96f, height: 32f);
-            DemoUiFactory.CreateButton(bar.transform, "Refresh", RefreshCurrentTab,
-                DemoTheme.ButtonBg, minWidth: 80f, height: 32f);
-
-            _consoleToggleButton = DemoUiFactory.CreateButton(bar.transform, "Console: OFF", ToggleConsoleLog,
-                DemoTheme.CardAlt, minWidth: 104f, height: 32f);
-            _consoleToggleLabel = _consoleToggleButton.GetComponentInChildren<TMP_Text>();
-
-            DemoUiFactory.CreateButton(bar.transform, "Clear Trace", () => DemoTrace.Clear(),
-                DemoTheme.CardAlt, minWidth: 92f, height: 32f);
-        }
-
         private void BuildSidebar(Transform parent)
         {
             var sidebar = DemoUiFactory.CreatePanel("Sidebar", parent, DemoTheme.Surface);
+            DemoUiFactory.SetLayout(sidebar.gameObject, minWidth: DemoTheme.SidebarWidth, prefWidth: DemoTheme.SidebarWidth, flexWidth: 0f, flexHeight: 1f);
             DemoUiFactory.AddVerticalLayout(sidebar.gameObject, padding: 10, spacing: 6);
-            DemoUiFactory.SetLayout(sidebar.gameObject, minWidth: DemoTheme.SidebarWidth, prefWidth: DemoTheme.SidebarWidth,
-                flexWidth: 0f, flexHeight: 1f);
 
-            DemoUiFactory.CreateText("Nav Label", sidebar.transform, "SECTIONS", 11f, DemoTheme.TextMuted,
-                FontStyles.Bold, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
+            DemoUiFactory.CreateText("Nav Title", sidebar.transform, "DEMOS", 10.5f, DemoTheme.TextMuted, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, false, false);
 
             foreach (var entry in DemoCatalog.Tabs)
             {
                 var tab = entry.tab;
-                var row = DemoUiFactory.CreatePanel(entry.title + " Nav", sidebar.transform, DemoTheme.Card);
-                DemoUiFactory.AddHorizontalLayout(row.gameObject, padding: 0, spacing: 6, alignment: TextAnchor.MiddleLeft);
-                DemoUiFactory.SetLayout(row.gameObject, minHeight: 36f, prefHeight: 36f);
-
-                var indicator = DemoUiFactory.CreatePanel("Indicator", row.transform, Color.clear);
-                DemoUiFactory.SetLayout(indicator.gameObject, minWidth: 4f, prefWidth: 4f, minHeight: 36f, prefHeight: 36f);
-
-                var label = DemoUiFactory.CreateText("Label", row.transform, entry.title, 13f, DemoTheme.TextPrimary,
-                    FontStyles.Normal, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-                DemoUiFactory.SetLayout(label.gameObject, flexWidth: 1f);
-
+                var row = DemoUiFactory.CreatePanel("Nav " + entry.title, sidebar.transform, DemoTheme.CardAlt);
                 var btn = row.gameObject.AddComponent<Button>();
                 btn.targetGraphic = row;
                 btn.onClick.AddListener(() => SelectTab(tab));
+                DemoUiFactory.AddHorizontalLayout(row.gameObject, spacing: 8);
+                DemoUiFactory.SetLayout(row.gameObject, minHeight: 34f, prefHeight: 34f, flexWidth: 1f);
+
+                var indicator = DemoUiFactory.CreatePanel("Indicator", row.transform, DemoTheme.Accent);
+                DemoUiFactory.SetLayout(indicator.gameObject, minWidth: 3f, prefWidth: 3f, flexWidth: 0f, minHeight: 34f, flexHeight: 1f);
+                indicator.enabled = false;
+
+                DemoUiFactory.CreateText("Label", row.transform, entry.title, 12.5f, DemoTheme.TextPrimary,
+                    FontStyles.Bold, TextAlignmentOptions.MidlineLeft, false, false);
 
                 _navButtons[tab] = btn;
                 _navIndicators[tab] = indicator;
             }
-
-            var spacer = DemoUiFactory.CreateRect("Spacer", sidebar.transform);
-            DemoUiFactory.SetLayout(spacer, flexHeight: 1f);
-
-            var foot = DemoUiFactory.CreatePanel("Meta Box", sidebar.transform, DemoTheme.Stage);
-            DemoUiFactory.AddVerticalLayout(foot.gameObject, padding: 8, spacing: 3);
-            DemoUiFactory.CreateText("Pkg", foot.transform, "com.dotline.textpipeline", 11f,
-                DemoTheme.Accent, FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false, wordWrap: false);
-            DemoUiFactory.CreateText("Info", foot.transform, "v1.2.0  |  9 Demo Sinks\n2 Preprocessing Sources\nLiberationSans SDF",
-                10.5f, DemoTheme.TextMuted, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false, wordWrap: true);
         }
 
         private void BuildCenterHost(Transform parent)
         {
-            var center = DemoUiFactory.CreateRect("Center Host", parent);
-            DemoUiFactory.SetLayout(center, minWidth: 0f, prefWidth: 0f, flexWidth: 1f, flexHeight: 1f);
+            var host = DemoUiFactory.CreateRect("Center Host", parent);
+            DemoUiFactory.SetLayout(host, flexWidth: 1f, flexHeight: 1f);
 
-            _pages[DemoTab.Overview] = BuildOverviewPage(center.transform);
-            _pages[DemoTab.VisualEffects] = BuildVisualEffectsPage(center.transform);
-            _pages[DemoTab.ScopeAndNesting] = BuildScopePage(center.transform);
-            _pages[DemoTab.Scheduling] = BuildSchedulingPage(center.transform);
-            _pages[DemoTab.Preprocessing] = BuildPreprocessingPage(center.transform);
-            _pages[DemoTab.ComboDialogue] = BuildComboPage(center.transform);
-            _pages[DemoTab.Playground] = BuildPlaygroundPage(center.transform);
+            foreach (var entry in DemoCatalog.Tabs)
+            {
+                var (scroll, content) = DemoUiFactory.CreateScrollView("Page " + entry.tab, host.transform, contentPadding: 4, contentSpacing: 10);
+                DemoUiFactory.Stretch(scroll.GetComponent<RectTransform>());
+                var page = new DemoTabPage { Root = scroll.gameObject, Content = content };
+                _pages[entry.tab] = page;
 
-            foreach (var page in _pages.Values)
+                if (entry.tab == DemoTab.Playground)
+                    BuildPlayground(page);
+                else
+                    _pageBuilder.Populate(entry.tab, page);
+
                 page.Root.SetActive(false);
+            }
+        }
+
+        private void BuildPlayground(DemoTabPage page)
+        {
+            var presetsRow = DemoUiFactory.CreatePanel("Presets", page.Content, DemoTheme.Surface);
+            DemoUiFactory.AddVerticalLayout(presetsRow.gameObject, padding: 10, spacing: 6);
+            DemoUiFactory.CreateText("Label", presetsRow.transform, "PRESETS", 10.5f, DemoTheme.Accent, FontStyles.Bold, TextAlignmentOptions.TopLeft, false, false);
+            var bar1 = DemoUiFactory.CreateRect("Presets Row 1", presetsRow.transform);
+            DemoUiFactory.AddHorizontalLayout(bar1, spacing: 6);
+            var bar2 = DemoUiFactory.CreateRect("Presets Row 2", presetsRow.transform);
+            DemoUiFactory.AddHorizontalLayout(bar2, spacing: 6);
+            for (int i = 0; i < _presets.Length; i++)
+            {
+                var captured = _presets[i];
+                var row = i < 4 ? bar1.transform : bar2.transform;
+                DemoUiFactory.CreateButton(row, captured.Name,
+                    () => LoadIntoPlayground(captured.Markup, captured.UsePreprocessing, captured.PreferUGUI),
+                    DemoTheme.CardAlt, height: 25f, fontSize: 11f);
+            }
+
+            var controls = DemoUiFactory.CreatePanel("Controls", page.Content, DemoTheme.Surface);
+            DemoUiFactory.AddVerticalLayout(controls.gameObject, padding: 10, spacing: 6);
+
+            var topRow = DemoUiFactory.CreateRect("Host Row", controls.transform);
+            DemoUiFactory.AddHorizontalLayout(topRow, spacing: 6);
+            _hostUguiBtn = DemoUiFactory.CreateButton(topRow.transform, "UGUI", () => SetHost(true), DemoTheme.ButtonActive, height: 26f, fontSize: 11.5f);
+            _hostCompBtn = DemoUiFactory.CreateButton(topRow.transform, "TextPipeline", () => SetHost(false), DemoTheme.CardAlt, height: 26f, fontSize: 11.5f);
+            _preprocessBtn = DemoUiFactory.CreateButton(topRow.transform, "Preprocess: OFF", TogglePreprocess, DemoTheme.CardAlt, height: 26f, fontSize: 11.5f);
+            _preprocessLabel = _preprocessBtn.GetComponentInChildren<TMP_Text>();
+            _playgroundPlayerInput = DemoUiFactory.CreateInputField("Player", topRow.transform, _host.playerName, "playerName", prefHeight: 26f, fontSize: 11.5f);
+            DemoUiFactory.SetLayout(_playgroundPlayerInput.gameObject, minWidth: 110f, flexWidth: 1f);
+
+            var actionRow = DemoUiFactory.CreateRect("Action Row", controls.transform);
+            DemoUiFactory.AddHorizontalLayout(actionRow, spacing: 6);
+            DemoUiFactory.CreateButton(actionRow.transform, "Apply", ApplyPlayground, DemoTheme.ButtonActive, height: 26f, fontSize: 11.5f);
+            DemoUiFactory.CreateButton(actionRow.transform, "Switch Exit", SwitchPlaygroundExit, DemoTheme.BadgeDisappearance, height: 26f, fontSize: 11.5f);
+            DemoUiFactory.CreateButton(actionRow.transform, "Skip", () => ActivePlaygroundPipeline()?.SkipEffects(), DemoTheme.CardAlt, height: 26f, fontSize: 11.5f);
+            DemoUiFactory.CreateButton(actionRow.transform, "Stop", () => ActivePlaygroundPipeline()?.StopEffects(), DemoTheme.ButtonDanger, height: 26f, fontSize: 11.5f);
+            DemoUiFactory.CreateButton(actionRow.transform, "Refresh", RefreshPlayground, DemoTheme.CardAlt, height: 26f, fontSize: 11.5f);
+            DemoUiFactory.CreateButton(actionRow.transform, "Redraw", () =>
+            {
+                var p = ActivePlaygroundPipeline();
+                if (p != null) DemoTrace.Record($"Playground Redraw() -> {p.Redraw()}", DemoTraceCategory.System);
+            }, DemoTheme.CardAlt, height: 26f, fontSize: 11.5f);
+
+            var speedCaption = DemoUiFactory.CreateText("Speed Caption", actionRow.transform, "Speed:",
+                11f, DemoTheme.TextSecondary, FontStyles.Bold, TextAlignmentOptions.MidlineRight, false, false);
+            DemoUiFactory.SetLayout(speedCaption.gameObject, minWidth: 42f, prefWidth: 42f, flexWidth: 0f);
+            _playgroundSpeedInput = DemoUiFactory.CreateInputField("Speed Input", actionRow.transform,
+                FormatSpeedNumber(_currentSpeed), "1x", prefHeight: 26f, fontSize: 11.5f);
+            DemoUiFactory.SetLayout(_playgroundSpeedInput.gameObject, minWidth: 54f, prefWidth: 60f, flexWidth: 0f);
+            _playgroundSpeedInput.onEndEdit.AddListener(OnPlaygroundSpeedEdited);
+
+            var scalingRow = DemoUiFactory.CreateRect("Scaling Row", controls.transform);
+            DemoUiFactory.AddHorizontalLayout(scalingRow, spacing: 6);
+            _playgroundScalingBtn = DemoUiFactory.CreateButton(scalingRow.transform, "Scaling: OFF",
+                () => TrySetEffectScaling(!_currentUseDynamicScaling, _currentReferenceFontSize, log: true),
+                DemoTheme.CardAlt, minWidth: 96f, height: 26f, fontSize: 11f);
+            _playgroundScalingLabel = _playgroundScalingBtn.GetComponentInChildren<TMP_Text>();
+
+            var refCaption = DemoUiFactory.CreateText("Ref Caption", scalingRow.transform, "Ref:",
+                11f, DemoTheme.TextSecondary, FontStyles.Bold, TextAlignmentOptions.MidlineRight, false, false);
+            DemoUiFactory.SetLayout(refCaption.gameObject, minWidth: 32f, prefWidth: 32f, flexWidth: 0f);
+            _playgroundRefSizeInput = DemoUiFactory.CreateInputField("Ref Size Input", scalingRow.transform,
+                FormatNumber(_currentReferenceFontSize), "40", prefHeight: 26f, fontSize: 11.5f);
+            DemoUiFactory.SetLayout(_playgroundRefSizeInput.gameObject, minWidth: 54f, prefWidth: 60f, flexWidth: 0f);
+            _playgroundRefSizeInput.onEndEdit.AddListener(OnPlaygroundRefSizeEdited);
+
+            var sizeCaption = DemoUiFactory.CreateText("Size Caption", scalingRow.transform, "Size:",
+                11f, DemoTheme.TextSecondary, FontStyles.Bold, TextAlignmentOptions.MidlineRight, false, false);
+            DemoUiFactory.SetLayout(sizeCaption.gameObject, minWidth: 38f, prefWidth: 38f, flexWidth: 0f);
+            _playgroundFontSizeButtons.Clear();
+            foreach (float size in PlaygroundFontSizes)
+            {
+                float captured = size;
+                var btn = DemoUiFactory.CreateButton(scalingRow.transform, $"{captured:0}",
+                    () => SetPlaygroundFontSize(captured),
+                    DemoTheme.CardAlt, minWidth: 36f, height: 26f, fontSize: 11f);
+                _playgroundFontSizeButtons.Add((captured, btn));
+            }
+
+            _playgroundInput = DemoUiFactory.CreateInputField("Markup Editor", page.Content, _host.combo,
+                "Type markup here...", multiline: true, readOnly: false, fontSize: 12.5f, prefHeight: 82f);
+
+            var stage = DemoUiFactory.CreatePanel("Stage", page.Content, DemoTheme.Stage);
+            DemoUiFactory.AddVerticalLayout(stage.gameObject, padding: 12, spacing: 4);
+            var (uguiPipe, uguiTmp, uguiVars) = DemoUiFactory.CreatePipelineHost("UGUI Host", stage.transform, true, true, _host.playerName, 22f, 64f);
+            var (compPipe, compTmp, compVars) = DemoUiFactory.CreatePipelineHost("Component Host", stage.transform, false, true, _host.playerName, 22f, 64f);
+            _playgroundUgui = (TextPipelineUGUI)uguiPipe;
+            _playgroundComponent = (TextPipeline)compPipe;
+            _playgroundUguiVars = uguiVars;
+            _playgroundCompVars = compVars;
+            compTmp.gameObject.SetActive(false);
+            UpdatePlaygroundFontSizeVisuals();
+
+            _diagnostics = new DemoDiagnosticsPanel(page.Content);
         }
 
         private void BuildTraceDrawer(Transform parent)
         {
             var drawer = DemoUiFactory.CreatePanel("Trace Drawer", parent, DemoTheme.Surface);
+            DemoUiFactory.SetLayout(drawer.gameObject, minWidth: DemoTheme.TraceDrawerWidth, prefWidth: DemoTheme.TraceDrawerWidth, flexWidth: 0f, flexHeight: 1f);
             DemoUiFactory.AddVerticalLayout(drawer.gameObject, padding: 10, spacing: 6);
-            DemoUiFactory.SetLayout(drawer.gameObject, minWidth: DemoTheme.TraceDrawerWidth,
-                prefWidth: DemoTheme.TraceDrawerWidth, flexWidth: 0f, flexHeight: 1f);
 
             var header = DemoUiFactory.CreateRect("Header", drawer.transform);
-            DemoUiFactory.AddHorizontalLayout(header, spacing: 6, alignment: TextAnchor.MiddleLeft);
-            var title = DemoUiFactory.CreateText("Title", header.transform, "EXECUTION TRACE", 11.5f,
-                DemoTheme.Accent, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
+            DemoUiFactory.AddHorizontalLayout(header, spacing: 6);
+            var title = DemoUiFactory.CreateText("Title", header.transform, "EXECUTION TRACE", 11f, DemoTheme.Accent, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, false, false);
             DemoUiFactory.SetLayout(title.gameObject, flexWidth: 1f);
-            _traceCountText = DemoUiFactory.CreateText("Count", header.transform, "0 lines", 11f,
-                DemoTheme.TextMuted, FontStyles.Normal, TextAlignmentOptions.MidlineRight, richText: false, wordWrap: false);
+            _traceCountText = DemoUiFactory.CreateText("Count", header.transform, "0 lines", 10.5f, DemoTheme.TextMuted, FontStyles.Normal, TextAlignmentOptions.MidlineRight, false, false);
 
-            var (scroll, content) = DemoUiFactory.CreateScrollView("Trace Scroll", drawer.transform,
-                contentPadding: 6, contentSpacing: 4, bgColor: DemoTheme.InputBg);
-            DemoUiFactory.SetLayout(scroll.gameObject, flexHeight: 1f, flexWidth: 1f);
+            var (scroll, content) = DemoUiFactory.CreateScrollView("Trace Scroll", drawer.transform, contentPadding: 6, contentSpacing: 2, bgColor: DemoTheme.InputBg);
+            DemoUiFactory.SetLayout(scroll.gameObject, flexHeight: 1f);
             _traceScroll = scroll;
-
-            _traceText = DemoUiFactory.CreateText("Trace Text", content, "Waiting for pipeline events...",
-                11.5f, DemoTheme.TraceText, FontStyles.Normal, TextAlignmentOptions.TopLeft,
-                richText: false, wordWrap: true);
+            _traceText = DemoUiFactory.CreateText("Trace Text", content, "Waiting for pipeline events...", 10.5f, DemoTheme.TraceText, FontStyles.Normal, TextAlignmentOptions.TopLeft, false, true);
         }
 
-        private TabPage CreateScrollPage(string name, Transform parent)
-        {
-            var (scroll, content) = DemoUiFactory.CreateScrollView(name, parent,
-                contentPadding: 2, contentSpacing: 12, bgColor: Color.clear);
-            DemoUiFactory.Stretch(scroll.GetComponent<RectTransform>());
-            return new TabPage { Root = scroll.gameObject, Content = content };
-        }
-
-        private TabPage BuildOverviewPage(Transform parent)
-        {
-            var page = CreateScrollPage("Overview Page", parent);
-
-            var hero = DemoUiFactory.CreatePanel("Hero Card", page.Content, DemoTheme.CardAlt);
-            DemoUiFactory.AddVerticalLayout(hero.gameObject, padding: 14, spacing: 8);
-            DemoUiFactory.CreateText("Hero Title", hero.transform,
-                "Markup-driven TextMeshPro Post-Processing", 18f, DemoTheme.TextPrimary,
-                FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false);
-            DemoUiFactory.CreateText("Hero Copy", hero.transform,
-                "Switch tabs on the left to inspect visual effects, instance lifetimes, serial vs parallel scheduling, " +
-                "preprocessing order, and multi-sink composition. Inactive tabs disable their pipelines automatically " +
-                "so Execution Trace stays focused on what you are viewing.",
-                12.5f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.TopLeft);
-
-            var quickRow = DemoUiFactory.CreateRect("Quick Buttons", hero.transform);
-            DemoUiFactory.AddHorizontalLayout(quickRow, spacing: 8);
-            DemoUiFactory.CreateButton(quickRow.transform, "Open Playground", () => SelectTab(DemoTab.Playground),
-                DemoTheme.ButtonActive, minWidth: 132f, height: 30f);
-            DemoUiFactory.CreateButton(quickRow.transform, "Inspect Scopes", () => SelectTab(DemoTab.ScopeAndNesting),
-                DemoTheme.ButtonBg, minWidth: 120f, height: 30f);
-            DemoUiFactory.CreateButton(quickRow.transform, "See Combo Dialogue", () => SelectTab(DemoTab.ComboDialogue),
-                DemoTheme.ButtonBg, minWidth: 142f, height: 30f);
-
-            AddShowcaseCard(page, "QUICK PREVIEW  /  highlight (sync ITextSink)",
-                "Instant single-pass vertex tinting + synchronous note() marker — zero coroutines allocated.",
-                "SYNC", DemoTheme.BadgeSync, true, false, () => _host.highlight, fontSize: 22f, minHeight: 42f);
-
-            AddShowcaseCard(page, "QUICK PREVIEW  /  wave (vertex animation)",
-                "Try TextPipelineUGUI with continuous vertex sine wave animation.",
-                "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.wave, fontSize: 23f, minHeight: 44f);
-
-            AddShowcaseCard(page, "QUICK PREVIEW  /  nested shake",
-                "Same-tag nesting overrides intensity inside HARD SHAKE and restores 0.5 outside.",
-                "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.shake, fontSize: 23f, minHeight: 44f);
-
-            return page;
-        }
-
-        private TabPage BuildVisualEffectsPage(Transform parent)
-        {
-            var page = CreateScrollPage("Visual Effects Page", parent);
-
-            AddShowcaseCard(page, "TYPER  /  vertex alpha reveal + pause(seconds)",
-                "Sequential character reveal with a timed pause marker in the middle.",
-                "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.typer);
-
-            AddShowcaseCard(page, "WAVE  /  vertex sine animation",
-                "Applies a sine offset to the current frame after baseline restoration.",
-                "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.wave);
-
-            AddShowcaseCard(page, "SHAKE  /  same-tag nesting & TMP rich text",
-                "Outer intensity=0.5, inner HARD SHAKE intensity=14 with TMP <color> and <b> preserved.",
-                "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.shake);
-
-            AddShowcaseCard(page, "RAINBOW  /  HSV color wave",
-                "Cycles RGB hue across visible characters while preserving alpha and non-rainbow segments.",
-                "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.rainbow);
-
-            AddShowcaseCard(page, "HIGHLIGHT  /  sync ITextSink + void marker",
-                "No coroutine required. Demonstrates named/hex colors and a synchronous note() marker in trace.",
-                "SYNC", DemoTheme.BadgeSync, true, false, () => _host.highlight);
-
-            return page;
-        }
-
-        private TabPage BuildScopePage(Transform parent)
-        {
-            var page = CreateScrollPage("Scope Page", parent);
-
-            var card = DemoUiFactory.CreateCard("Lifetime Card", page.Content,
-                "LIFETIME  /  scope = 0 vs scope = 1",
-                "Click Replay Scope to disable this pipeline for 1.2s and rebuild. Both scopes receive fresh instances and restart their clocks.",
-                "TextPipeline", DemoTheme.BadgePipeline, out var actions);
-
-            DemoUiFactory.CreateButton(actions.transform, "Replay Scope (1.2s)", ReplayScope,
-                DemoTheme.ButtonActive, minWidth: 146f, height: 26f, fontSize: 12f);
-            DemoUiFactory.CreateButton(actions.transform, "Try", () => LoadIntoPlayground(_host.lifetime, false, false),
-                DemoTheme.CardAlt, minWidth: 46f, height: 26f, fontSize: 12f);
-
-            var stage = DemoUiFactory.CreatePanel("Stage", card.transform, DemoTheme.Stage);
-            DemoUiFactory.AddVerticalLayout(stage.gameObject, padding: 12, spacing: 6);
-            var (pipeline, text, vars) = DemoUiFactory.CreatePipelineHost("Lifetime Text", stage.transform,
-                false, false, _host.playerName, fontSize: 26f, minHeight: 42f);
-            _lifetimeCard = new PipelineCardHandle
-            {
-                Pipeline = pipeline,
-                Text = text,
-                Variables = vars,
-                MarkupProvider = () => _host.lifetime,
-                UseUGUI = false
-            };
-            page.Cards.Add(_lifetimeCard);
-
-            var statusBox = DemoUiFactory.CreatePanel("Live Status", stage.transform, DemoTheme.InputBg);
-            DemoUiFactory.AddVerticalLayout(statusBox.gameObject, padding: 8, spacing: 2);
-            _lifetimeSummaryText = DemoUiFactory.CreateText("Summary", statusBox.transform,
-                DemoLifetimeTracker.BuildSummary(), 13f, DemoTheme.TextPrimary, FontStyles.Normal,
-                TextAlignmentOptions.TopLeft, richText: true, wordWrap: true);
-
-            var snippet = DemoUiFactory.CreateInputField("Markup Snippet", card.transform, _host.lifetime, "",
-                multiline: true, readOnly: true, fontSize: 11.5f, prefHeight: 48f);
-            _lifetimeCard.SnippetField = snippet;
-
-            AddShowcaseCard(page, "AUDIT  /  4 data types, nesting, scope=1 & mark()",
-                "Tests String, Float, Int, Boolean, same-tag nesting restore, enabled=false sibling, and parameterized/default mark().",
-                "UGUI", DemoTheme.BadgeUGUI, true, false, () => _host.audit, fontSize: 20f, minHeight: 54f);
-
-            return page;
-        }
-
-        private TabPage BuildSchedulingPage(Transform parent)
-        {
-            var page = CreateScrollPage("Scheduling Page", parent);
-
-            var topBar = DemoUiFactory.CreatePanel("Schedule Actions", page.Content, DemoTheme.CardAlt);
-            DemoUiFactory.AddHorizontalLayout(topBar.gameObject, padding: 10, spacing: 10, alignment: TextAnchor.MiddleLeft);
-            var note = DemoUiFactory.CreateText("Note", topBar.transform,
-                "Compare Execution Trace timestamps: SERIAL finishes A before B begins; PARALLEL advances both ranges in the same iteration.",
-                12.5f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.MidlineLeft);
-            DemoUiFactory.SetLayout(note.gameObject, flexWidth: 1f);
-            DemoUiFactory.CreateButton(topBar.transform, "Replay Both", ReplayCurrentTab,
-                DemoTheme.ButtonActive, minWidth: 104f, height: 28f, fontSize: 12f);
-
-            AddShowcaseCard(page, "SERIAL  /  advance in source order",
-                "Segment A completes all frames before Segment B starts revealing.",
-                "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.serial, fontSize: 26f, minHeight: 46f);
-
-            AddShowcaseCard(page, "PARALLEL  /  parallel progress",
-                "Both segments start on the same tick and advance independently.",
-                "TextPipeline", DemoTheme.BadgePipeline, false, false, () => _host.parallel, fontSize: 26f, minHeight: 46f);
-
-            return page;
-        }
-
-        private TabPage BuildPreprocessingPage(Transform parent)
-        {
-            var page = CreateScrollPage("Preprocessing Page", parent);
-
-            var controlCard = DemoUiFactory.CreatePanel("Preprocess Controls", page.Content, DemoTheme.CardAlt);
-            DemoUiFactory.AddHorizontalLayout(controlCard.gameObject, padding: 10, spacing: 8, alignment: TextAnchor.MiddleLeft);
-            DemoUiFactory.CreateText("Label", controlCard.transform, "playerName:", 13f,
-                DemoTheme.TextPrimary, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-            _preprocessPlayerInput = DemoUiFactory.CreateInputField("Player Input", controlCard.transform,
-                _host.playerName, "Enter player name", prefHeight: 30f);
-            _preprocessPlayerInput.onValueChanged.AddListener(value => _host.playerName = value);
-            DemoUiFactory.CreateButton(controlCard.transform, "Apply & Replay", ReplayCurrentTab,
-                DemoTheme.ButtonActive, minWidth: 122f, height: 30f, fontSize: 12f);
-
-            AddPreprocessCard(page, "PREPROCESS  /  TextPipeline host (reverse attach order)", false);
-            AddPreprocessCard(page, "PREPROCESS  /  TextPipelineUGUI host (reverse attach order)", true);
-
-            return page;
-        }
-
-        private void AddPreprocessCard(TabPage page, string title, bool useUGUI)
-        {
-            var card = DemoUiFactory.CreateCard(title, page.Content, title,
-                "DemoMarkupSource is attached before DemoVariablesSource, yet Source Sequence enforces Variables -> Markup -> Sinks.",
-                useUGUI ? "UGUI" : "TextPipeline",
-                useUGUI ? DemoTheme.BadgeUGUI : DemoTheme.BadgePipeline,
-                out var actions);
-
-            var stage = DemoUiFactory.CreatePanel("Stage", card.transform, DemoTheme.Stage);
-            DemoUiFactory.AddVerticalLayout(stage.gameObject, padding: 12, spacing: 6);
-            var (pipeline, text, vars) = DemoUiFactory.CreatePipelineHost("Preprocess Text", stage.transform,
-                useUGUI, true, _host.playerName, fontSize: 23f, minHeight: 42f);
-
-            var step1 = DemoUiFactory.CreateText("Step 1", stage.transform, "Step 1 (Variables): -", 11.5f,
-                DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false, wordWrap: true);
-            var step2 = DemoUiFactory.CreateText("Step 2", stage.transform, "Step 2 (Markup): -", 11.5f,
-                DemoTheme.TextMuted, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false, wordWrap: true);
-
-            _preprocessStep1Texts.Add(step1);
-            _preprocessStep2Texts.Add(step2);
-            _preprocessVariables.Add(vars);
-
-            var handle = new PipelineCardHandle
-            {
-                Pipeline = pipeline,
-                Text = text,
-                Variables = vars,
-                MarkupProvider = () => _host.preprocessing,
-                UseUGUI = useUGUI,
-                AfterReplay = () => UpdatePreprocessPreview(step1, step2)
-            };
-            page.Cards.Add(handle);
-
-            DemoUiFactory.CreateButton(actions.transform, "Replay", () => handle.Replay(_host.playerName),
-                DemoTheme.ButtonBg, minWidth: 64f, height: 26f, fontSize: 12f);
-            DemoUiFactory.CreateButton(actions.transform, "Try", () => LoadIntoPlayground(_host.preprocessing, true, useUGUI),
-                DemoTheme.CardAlt, minWidth: 46f, height: 26f, fontSize: 12f);
-        }
-
-        private void UpdatePreprocessPreview(TMP_Text step1Text, TMP_Text step2Text)
-        {
-            var raw = _host.preprocessing ?? string.Empty;
-            var afterVars = DemoVariablesSource.Apply(raw, _host.playerName);
-            var afterMarkup = DemoMarkupSource.Expand(afterVars);
-
-            step1Text.text = "Step 1 (Variables): " + afterVars;
-            step2Text.text = "Step 2 (Markup):    " + afterMarkup;
-        }
-
-        private TabPage BuildComboPage(Transform parent)
-        {
-            var page = CreateScrollPage("Combo Page", parent);
-
-            AddShowcaseCard(page, "COMBO DIALOGUE  /  5 sinks on one TextPipelineUGUI",
-                "Stacks highlight (sync), typer (Appearance reveal + pause), wave (vertices), shake (vertices), and rainbow (colors32) " +
-                "alongside TMP <b> tags. The executor restores the baseline once before applying Persistence then Appearance.",
-                "COMBO", DemoTheme.BadgeSync, true, false, () => _host.combo, fontSize: 24f, minHeight: 74f);
-
-            var tip = DemoUiFactory.CreatePanel("Overlap Note", page.Content, DemoTheme.CardAlt);
-            DemoUiFactory.AddVerticalLayout(tip.gameObject, padding: 12, spacing: 6);
-            DemoUiFactory.CreateText("Tip Title", tip.transform, "Single-Mesh Rule of Thumb", 13.5f,
-                DemoTheme.WarnText, FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false);
-            DemoUiFactory.CreateText("Tip Body", tip.transform,
-                "1. Highlight freezes only its selected colors into the baseline.\n" +
-                "2. Wave and shake add offsets to the same live vertex array.\n" +
-                "3. Persistence runs before Appearance (and outer before inner within a phase), so typer masks after highlight freezes.",
-                12f, DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: false);
-
-            return page;
-        }
-
-        private TabPage BuildPlaygroundPage(Transform parent)
-        {
-            var root = DemoUiFactory.CreateRect("Playground Page", parent);
-            DemoUiFactory.Stretch(root.GetComponent<RectTransform>());
-            DemoUiFactory.AddVerticalLayout(root, padding: 2, spacing: 10);
-
-            // 预设栏
-            var presetPanel = DemoUiFactory.CreatePanel("Preset Bar", root.transform, DemoTheme.CardAlt);
-            DemoUiFactory.AddVerticalLayout(presetPanel.gameObject, padding: 8, spacing: 6);
-            DemoUiFactory.SetLayout(presetPanel.gameObject, flexHeight: 0f);
-            DemoUiFactory.CreateText("Preset Label", presetPanel.transform, "PRESETS", 11f,
-                DemoTheme.TextMuted, FontStyles.Bold, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-            var presetRow1 = DemoUiFactory.CreateRect("Preset Row 1", presetPanel.transform);
-            DemoUiFactory.AddHorizontalLayout(presetRow1, spacing: 6);
-            var presetRow2 = DemoUiFactory.CreateRect("Preset Row 2", presetPanel.transform);
-            DemoUiFactory.AddHorizontalLayout(presetRow2, spacing: 6);
-
-            for (var i = 0; i < _presets.Length; i++)
-            {
-                var preset = _presets[i];
-                var row = i < 3 ? presetRow1.transform : presetRow2.transform;
-                var btn = DemoUiFactory.CreateButton(row, preset.Name,
-                    () => LoadIntoPlayground(preset.Markup, preset.UsePreprocessing, preset.PreferUGUI),
-                    DemoTheme.ButtonBg, height: 26f, fontSize: 11.5f);
-                DemoUiFactory.SetLayout(btn.gameObject, flexWidth: 1f);
-            }
-
-            // 编辑器卡片
-            var editorCard = DemoUiFactory.CreatePanel("Editor Card", root.transform, DemoTheme.Card);
-            DemoUiFactory.AddVerticalLayout(editorCard.gameObject, padding: 10, spacing: 8);
-            DemoUiFactory.SetLayout(editorCard.gameObject, flexHeight: 0f);
-
-            var toolbar = DemoUiFactory.CreateRect("Toolbar", editorCard.transform);
-            DemoUiFactory.AddHorizontalLayout(toolbar, spacing: 6, alignment: TextAnchor.MiddleLeft);
-
-            _hostUguiBtn = DemoUiFactory.CreateButton(toolbar.transform, "UGUI Host", () => SetPlaygroundHost(true),
-                DemoTheme.ButtonActive, minWidth: 86f, height: 28f, fontSize: 12f);
-            _hostCompBtn = DemoUiFactory.CreateButton(toolbar.transform, "TextPipeline", () => SetPlaygroundHost(false),
-                DemoTheme.CardAlt, minWidth: 96f, height: 28f, fontSize: 12f);
-            _preprocessToggleBtn = DemoUiFactory.CreateButton(toolbar.transform, "Preprocess: OFF", TogglePlaygroundPreprocess,
-                DemoTheme.CardAlt, minWidth: 118f, height: 28f, fontSize: 12f);
-            _preprocessToggleLabel = _preprocessToggleBtn.GetComponentInChildren<TMP_Text>();
-
-            var spacer = DemoUiFactory.CreateRect("Spacer", toolbar.transform);
-            DemoUiFactory.SetLayout(spacer, flexWidth: 1f);
-
-            DemoUiFactory.CreateButton(toolbar.transform, "Refresh", RefreshPlayground,
-                DemoTheme.ButtonBg, minWidth: 74f, height: 28f, fontSize: 12f);
-            DemoUiFactory.CreateButton(toolbar.transform, "Apply", ApplyPlayground,
-                DemoTheme.ButtonActive, minWidth: 74f, height: 28f, fontSize: 12f);
-
-            var varRow = DemoUiFactory.CreateRect("Var Row", editorCard.transform);
-            DemoUiFactory.AddHorizontalLayout(varRow, spacing: 8, alignment: TextAnchor.MiddleLeft);
-            DemoUiFactory.CreateText("Var Label", varRow.transform, "playerName:", 12f,
-                DemoTheme.TextSecondary, FontStyles.Normal, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
-            _playgroundPlayerInput = DemoUiFactory.CreateInputField("Playground Player", varRow.transform,
-                _host.playerName, "Ada", fontSize: 12f, prefHeight: 28f);
-
-            _playgroundInput = DemoUiFactory.CreateInputField("Markup Input", editorCard.transform,
-                _host.combo, "Type Text Pipeline markup here...", multiline: true, readOnly: false,
-                fontSize: 12.5f, prefHeight: 92f);
-
-            // 预览舞台（双宿主互斥激活）
-            var stage = DemoUiFactory.CreatePanel("Preview Stage", root.transform, DemoTheme.Stage);
-            DemoUiFactory.AddVerticalLayout(stage.gameObject, padding: 12, spacing: 6);
-            DemoUiFactory.SetLayout(stage.gameObject, minHeight: 116f, flexHeight: 1f);
-            DemoUiFactory.CreateText("Stage Label", stage.transform, "LIVE RENDER STAGE", 10.5f,
-                DemoTheme.TextMuted, FontStyles.Bold, TextAlignmentOptions.TopLeft, richText: false, wordWrap: false);
-
-            var (uguiPipe, uguiText, uguiVars) = DemoUiFactory.CreatePipelineHost("Playground UGUI",
-                stage.transform, true, true, _host.playerName, fontSize: 22f, minHeight: 82f);
-            _playgroundUgui = (TextPipelineUGUI)uguiPipe;
-            _playgroundUguiVars = uguiVars;
-
-            var (compPipe, compText, compVars) = DemoUiFactory.CreatePipelineHost("Playground Component",
-                stage.transform, false, true, _host.playerName, fontSize: 22f, minHeight: 82f);
-            _playgroundComponentPipeline = (TextPipeline)compPipe;
-            _playgroundCompVars = compVars;
-
-            compText.gameObject.SetActive(false);
-
-            _diagnostics = new DemoDiagnosticsPanel(root.transform);
-
-            return new TabPage { Root = root };
-        }
-
-        private void AddShowcaseCard(TabPage page, string title, string description, string badgeLabel,
-            Color badgeColor, bool useUGUI, bool withPreprocessing, Func<string> markupProvider,
-            float fontSize = 22f, float minHeight = 46f)
-        {
-            var card = DemoUiFactory.CreateCard(title, page.Content, title, description, badgeLabel, badgeColor,
-                out var actions);
-
-            var stage = DemoUiFactory.CreatePanel("Stage", card.transform, DemoTheme.Stage);
-            DemoUiFactory.AddVerticalLayout(stage.gameObject, padding: 12, spacing: 4);
-            var (pipeline, text, vars) = DemoUiFactory.CreatePipelineHost("Example Text", stage.transform,
-                useUGUI, withPreprocessing, _host.playerName, fontSize, minHeight);
-
-            var snippet = DemoUiFactory.CreateInputField("Markup Snippet", card.transform, markupProvider(), "",
-                multiline: true, readOnly: true, fontSize: 11.5f, prefHeight: 54f);
-
-            var handle = new PipelineCardHandle
-            {
-                Pipeline = pipeline,
-                Text = text,
-                Variables = vars,
-                SnippetField = snippet,
-                MarkupProvider = markupProvider,
-                UseUGUI = useUGUI
-            };
-            page.Cards.Add(handle);
-
-            DemoUiFactory.CreateButton(actions.transform, "Replay", () => handle.Replay(_host.playerName),
-                DemoTheme.ButtonBg, minWidth: 64f, height: 26f, fontSize: 12f);
-            DemoUiFactory.CreateButton(actions.transform, "Try",
-                () => LoadIntoPlayground(markupProvider(), withPreprocessing, useUGUI),
-                DemoTheme.CardAlt, minWidth: 46f, height: 26f, fontSize: 12f);
-        }
-
-        public void SelectTab(DemoTab tab)
+        private void SelectTab(DemoTab tab)
         {
             CancelScopeReplay();
             _activeTab = tab;
-
-            _headerTitle.text = "TEXT PIPELINE  /  " + DemoCatalog.GetTitle(tab).ToUpperInvariant();
+            _headerTitle.text = DemoCatalog.GetTitle(tab);
             _headerSubtitle.text = DemoCatalog.GetSubtitle(tab);
 
-            foreach (var kv in _pages)
-                kv.Value.Root.SetActive(kv.Key == tab);
-
-            foreach (var kv in _navButtons)
+            foreach (var pair in _pages)
+                pair.Value.Root.SetActive(pair.Key == tab);
+            foreach (var pair in _navButtons)
             {
-                var selected = kv.Key == tab;
-                kv.Value.targetGraphic.color = selected ? DemoTheme.CardAlt : DemoTheme.Card;
-                _navIndicators[kv.Key].color = selected ? DemoTheme.Accent : Color.clear;
+                bool active = pair.Key == tab;
+                pair.Value.targetGraphic.color = active ? DemoTheme.AccentSoft : DemoTheme.CardAlt;
+                _navIndicators[pair.Key].enabled = active;
             }
 
-            if (_tabActivationRoutine != null)
-                _runner.StopCoroutine(_tabActivationRoutine);
-            _tabActivationRoutine = _runner.StartCoroutine(ActivateTabRoutine(tab));
+            if (_tabActivationRoutine != null) _host.StopCoroutine(_tabActivationRoutine);
+            _tabActivationRoutine = _host.StartCoroutine(ActivateTabNextFrame(tab));
         }
 
-        private IEnumerator ActivateTabRoutine(DemoTab tab)
+        private IEnumerator ActivateTabNextFrame(DemoTab tab)
         {
-            var page = _pages[tab];
-            Canvas.ForceUpdateCanvases();
-            if (page.Content != null)
-                LayoutRebuilder.ForceRebuildLayoutImmediate(page.Content);
-
-            if (!page.HasActivatedOnce)
-            {
-                // 首次展开该分页时等待一帧，确保所有新增 TMP RectTransform 已获取最终宽度再建立网格基准。
-                yield return null;
-                Canvas.ForceUpdateCanvases();
-                if (page.Content != null)
-                    LayoutRebuilder.ForceRebuildLayoutImmediate(page.Content);
-                page.HasActivatedOnce = true;
-            }
-
+            yield return null;
             _tabActivationRoutine = null;
-            if (_activeTab != tab) yield break;
-
-            if (tab == DemoTab.Playground)
-                ApplyPlayground();
-            else
-                ReplayTab(tab, clearTrace: false);
+            if (tab == DemoTab.Playground) ApplyPlayground();
+            else ReplayActiveTab();
         }
 
-        public void ReplayCurrentTab()
+        private void ReplayActiveTab()
         {
-            if (_activeTab == DemoTab.Playground)
-            {
-                ApplyPlayground();
-                return;
-            }
-
-            ReplayTab(_activeTab, clearTrace: true);
-        }
-
-        private void ReplayTab(DemoTab tab, bool clearTrace)
-        {
-            CancelScopeReplay();
-            if (clearTrace)
-            {
-                DemoTrace.Clear();
-                if (tab == DemoTab.ScopeAndNesting)
-                    DemoLifetimeTracker.Clear();
-            }
-
-            DemoTrace.Record($"tab '{DemoCatalog.GetTitle(tab)}' replay", DemoTraceCategory.System);
-
-            if (_preprocessPlayerInput != null)
-                _host.playerName = _preprocessPlayerInput.text;
-
-            var page = _pages[tab];
-            for (var i = 0; i < page.Cards.Count; i++)
-                page.Cards[i].Replay(_host.playerName);
-        }
-
-        private void RefreshCurrentTab()
-        {
-            CancelScopeReplay();
             DemoTrace.Clear();
-            if (_activeTab == DemoTab.Playground)
-            {
-                RefreshPlayground();
-                return;
-            }
-
-            var page = _pages[_activeTab];
-            for (var i = 0; i < page.Cards.Count; i++)
-                page.Cards[i].Refresh();
+            if (_activeTab == DemoTab.ScopeAndProbe) DemoLifetimeTracker.Clear();
+            if (_activeTab == DemoTab.Playground) { ApplyPlayground(); return; }
+            if (!_pages.TryGetValue(_activeTab, out var page)) return;
+            foreach (var card in page.Cards) card.Replay(_host.playerName);
+            page.HasActivatedOnce = true;
         }
 
-        private void ReplayScope()
+        private void RefreshActiveTab()
         {
-            if (_lifetimeCard == null || _scopeReplayRoutine != null) return;
-            _scopeReplayRoutine = _runner.StartCoroutine(ReplayScopeRoutine());
+            DemoTrace.Clear();
+            if (_activeTab == DemoTab.Playground) { RefreshPlayground(); return; }
+            if (!_pages.TryGetValue(_activeTab, out var page)) return;
+            foreach (var card in page.Cards) card.Refresh();
+        }
+
+        private void StartScopeReplay()
+        {
+            if (_pageBuilder.ProbeScopeCard == null || _scopeReplayRoutine != null) return;
+            _scopeReplayRoutine = _host.StartCoroutine(ReplayScopeRoutine());
         }
 
         private IEnumerator ReplayScopeRoutine()
         {
             DemoTrace.Clear();
-            var behaviour = (Behaviour)_lifetimeCard.Pipeline;
+            var behaviour = (Behaviour)_pageBuilder.ProbeScopeCard.Pipeline;
             behaviour.enabled = false;
             DemoLifetimeTracker.MarkAllStopped();
-            DemoTrace.Record("Replay Scope: lifetime disabled (1.2s pause)", DemoTraceCategory.Lifetime);
-            yield return new WaitForSecondsRealtime(1.2f);
-
-            DemoTrace.Record("Replay Scope: re-enabling and rebuilding", DemoTraceCategory.Lifetime);
+            DemoTrace.Record("Disable & Replay: host disabled (1.0s)", DemoTraceCategory.Lifetime);
+            yield return new WaitForSecondsRealtime(1.0f);
+            DemoTrace.Record("Disable & Replay: re-enabling and rebuilding", DemoTraceCategory.Lifetime);
             behaviour.enabled = true;
-            _lifetimeCard.Replay(_host.playerName);
+            _pageBuilder.ProbeScopeCard.Replay(_host.playerName);
             _scopeReplayRoutine = null;
         }
 
         private void CancelScopeReplay()
         {
             if (_scopeReplayRoutine == null) return;
-            _runner.StopCoroutine(_scopeReplayRoutine);
+            _host.StopCoroutine(_scopeReplayRoutine);
             _scopeReplayRoutine = null;
-            if (_lifetimeCard?.Pipeline is Behaviour behaviour)
-                behaviour.enabled = true;
+            if (_pageBuilder.ProbeScopeCard?.Pipeline is Behaviour b) b.enabled = true;
         }
+
+        private ITextPipeline ActivePlaygroundPipeline() => _useUGUI ? (ITextPipeline)_playgroundUgui : _playgroundComponent;
 
         private void LoadIntoPlayground(string markup, bool usePreprocess, bool useUGUI)
         {
             _playgroundInput.text = markup ?? string.Empty;
             _playgroundPlayerInput.text = _host.playerName ?? "Ada";
-            _playgroundUsePreprocess = usePreprocess;
-            _playgroundUseUGUI = useUGUI;
+            _usePreprocess = usePreprocess;
+            _useUGUI = useUGUI;
             UpdatePlaygroundToggles();
-
-            if (_activeTab != DemoTab.Playground)
-                SelectTab(DemoTab.Playground);
-            else
-                ApplyPlayground();
+            if (_activeTab != DemoTab.Playground) SelectTab(DemoTab.Playground);
+            else ApplyPlayground();
         }
 
-        private void SetPlaygroundHost(bool useUGUI)
-        {
-            _playgroundUseUGUI = useUGUI;
-            UpdatePlaygroundToggles();
-            ApplyPlayground();
-        }
-
-        private void TogglePlaygroundPreprocess()
-        {
-            _playgroundUsePreprocess = !_playgroundUsePreprocess;
-            UpdatePlaygroundToggles();
-            ApplyPlayground();
-        }
+        private void SetHost(bool useUGUI) { _useUGUI = useUGUI; UpdatePlaygroundToggles(); ApplyPlayground(); }
+        private void TogglePreprocess() { _usePreprocess = !_usePreprocess; UpdatePlaygroundToggles(); ApplyPlayground(); }
 
         private void UpdatePlaygroundToggles()
         {
-            _hostUguiBtn.targetGraphic.color = _playgroundUseUGUI ? DemoTheme.ButtonActive : DemoTheme.CardAlt;
-            _hostCompBtn.targetGraphic.color = !_playgroundUseUGUI ? DemoTheme.ButtonActive : DemoTheme.CardAlt;
-            _preprocessToggleLabel.text = _playgroundUsePreprocess ? "Preprocess: ON" : "Preprocess: OFF";
-            _preprocessToggleBtn.targetGraphic.color = _playgroundUsePreprocess ? DemoTheme.BadgeSync : DemoTheme.CardAlt;
+            _hostUguiBtn.targetGraphic.color = _useUGUI ? DemoTheme.ButtonActive : DemoTheme.CardAlt;
+            _hostCompBtn.targetGraphic.color = !_useUGUI ? DemoTheme.ButtonActive : DemoTheme.CardAlt;
+            _preprocessLabel.text = _usePreprocess ? "Preprocess: ON" : "Preprocess: OFF";
+            _preprocessBtn.targetGraphic.color = _usePreprocess ? DemoTheme.BadgeSync : DemoTheme.CardAlt;
+        }
+
+        private void SwitchPlaygroundExit()
+        {
+            _exitToggleB = !_exitToggleB;
+            _playgroundInput.text = _exitToggleB ? _host.exitMessageB : _host.exitMessageA;
+            _usePreprocess = false;
+            UpdatePlaygroundToggles();
+            ApplyPlayground();
         }
 
         private void ApplyPlayground()
         {
             if (_playgroundInput == null) return;
             DemoTrace.Clear();
-
             var raw = _playgroundInput.text ?? string.Empty;
             var player = _playgroundPlayerInput != null ? _playgroundPlayerInput.text : _host.playerName;
             _host.playerName = player;
 
-            var useUGUI = _playgroundUseUGUI;
-            var activePipeline = useUGUI ? (ITextPipeline)_playgroundUgui : _playgroundComponentPipeline;
-            var activeVars = useUGUI ? _playgroundUguiVars : _playgroundCompVars;
-            var inactiveGo = useUGUI ? _playgroundComponentPipeline.textMesh.gameObject : _playgroundUgui.gameObject;
-            var activeGo = activePipeline.textMesh.gameObject;
+            var active = ActivePlaygroundPipeline();
+            var inactive = _useUGUI ? _playgroundComponent.textMesh.gameObject : _playgroundUgui.gameObject;
+            inactive.SetActive(false);
+            active.textMesh.gameObject.SetActive(true);
+            (_useUGUI ? _playgroundUguiVars : _playgroundCompVars).playerName = player;
 
-            inactiveGo.SetActive(false);
-            activeGo.SetActive(true);
-
-            activeVars.playerName = player;
-            var previewAfterSources = PreviewPreprocess(raw, player);
-
-            string runtimeError = null;
-            try
-            {
-                activePipeline.SetOriginalText(raw, withPreProcessing: _playgroundUsePreprocess, withPostProcessing: true);
-            }
-            catch (Exception ex)
-            {
-                runtimeError = ex.Message;
-                DemoTrace.Record("Playground exception: " + ex.Message, DemoTraceCategory.Diagnostic);
-            }
-
-            _diagnostics.Inspect(raw, previewAfterSources, activePipeline.textMesh, runtimeError);
+            string error = null;
+            try { active.SetOriginalText(raw, withPreProcessing: _usePreprocess, withPostProcessing: true); }
+            catch (Exception ex) { error = ex.Message; DemoTrace.Record("Playground error: " + ex.Message, DemoTraceCategory.Diagnostic); }
+            _diagnostics.Inspect(raw, PreviewPreprocess(raw, player), active.textMesh, error);
         }
 
         private void RefreshPlayground()
         {
-            var activePipeline = _playgroundUseUGUI ? (ITextPipeline)_playgroundUgui : _playgroundComponentPipeline;
-            if (activePipeline == null) return;
+            var active = ActivePlaygroundPipeline();
+            if (active == null) return;
             DemoTrace.Clear();
-            string runtimeError = null;
-            try
-            {
-                activePipeline.Refresh();
-            }
-            catch (Exception ex)
-            {
-                runtimeError = ex.Message;
-                DemoTrace.Record("Refresh exception: " + ex.Message, DemoTraceCategory.Diagnostic);
-            }
+            string error = null;
+            try { active.Refresh(); }
+            catch (Exception ex) { error = ex.Message; DemoTrace.Record("Refresh error: " + ex.Message, DemoTraceCategory.Diagnostic); }
             var raw = _playgroundInput.text ?? string.Empty;
-            var player = _playgroundPlayerInput != null ? _playgroundPlayerInput.text : _host.playerName;
-            _diagnostics.Inspect(raw, PreviewPreprocess(raw, player), activePipeline.textMesh, runtimeError);
+            _diagnostics.Inspect(raw, PreviewPreprocess(raw, _host.playerName), active.textMesh, error);
         }
 
         private string PreviewPreprocess(string raw, string player)
+            => _usePreprocess ? DemoMarkupSource.Expand(DemoVariablesSource.Apply(raw, player)) : (raw ?? string.Empty);
+
+        private void OnPlaygroundSpeedEdited(string text)
         {
-            if (!_playgroundUsePreprocess) return raw ?? string.Empty;
-            return DemoMarkupSource.Expand(DemoVariablesSource.Apply(raw, player));
+            var trimmed = (text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                UpdateSpeedVisuals();
+                return;
+            }
+
+            if (trimmed.EndsWith("x", StringComparison.OrdinalIgnoreCase))
+                trimmed = trimmed.Substring(0, trimmed.Length - 1).TrimEnd();
+
+            if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            {
+                DemoTrace.Record($"Invalid PlaybackSpeed input: \"{text}\"", DemoTraceCategory.Diagnostic);
+                UpdateSpeedVisuals();
+                return;
+            }
+
+            if (parsed == _currentSpeed)
+            {
+                UpdateSpeedVisuals();
+                return;
+            }
+
+            TrySetPlaybackSpeed(parsed, log: true);
         }
 
-        private void ToggleConsoleLog()
+        private bool TrySetPlaybackSpeed(float speed, bool log)
+        {
+            try
+            {
+                if (_playgroundUgui != null)
+                    _playgroundUgui.PlaybackSpeed = speed;
+                else if (speed < 0f || float.IsNaN(speed) || float.IsInfinity(speed))
+                    throw new ArgumentOutOfRangeException(nameof(speed), speed, "Playback speed must be finite and non-negative.");
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                DemoTrace.Record($"PlaybackSpeed rejected ({speed}): {ex.Message}", DemoTraceCategory.Diagnostic);
+                _host.playbackSpeed = _currentSpeed;
+                _lastObservedInspectorSpeed = _currentSpeed;
+                UpdateSpeedVisuals();
+                return false;
+            }
+
+            _currentSpeed = speed == 0f ? 0f : speed;
+            _host.playbackSpeed = _currentSpeed;
+            _lastObservedInspectorSpeed = _currentSpeed;
+
+            if (_playgroundComponent != null) _playgroundComponent.PlaybackSpeed = _currentSpeed;
+            foreach (var page in _pages.Values)
+                foreach (var card in page.Cards)
+                    card.SetPlaybackSpeed(_currentSpeed);
+
+            UpdateSpeedVisuals();
+            if (log)
+                DemoTrace.Record(
+                    $"PlaybackSpeed -> {FormatSpeed(_currentSpeed)}" + (_currentSpeed == 0f ? " (paused)" : string.Empty),
+                    DemoTraceCategory.System);
+            return true;
+        }
+
+        private void UpdateSpeedVisuals()
+        {
+            if (_speedLabel != null)
+            {
+                _speedLabel.text = "Speed " + FormatSpeed(_currentSpeed);
+                _speedLabel.color = _currentSpeed == 0f ? DemoTheme.BadgeWarn : DemoTheme.TextSecondary;
+            }
+
+            foreach (var (preset, button) in _speedButtons)
+            {
+                bool active = Mathf.Approximately(preset, _currentSpeed);
+                button.targetGraphic.color = !active
+                    ? DemoTheme.CardAlt
+                    : (preset == 0f ? DemoTheme.BadgeWarn : DemoTheme.ButtonActive);
+            }
+
+            if (_playgroundSpeedInput != null)
+                _playgroundSpeedInput.SetTextWithoutNotify(FormatSpeedNumber(_currentSpeed));
+        }
+
+        private static string FormatSpeedNumber(float speed)
+            => FormatNumber(speed == 0f ? 0f : speed);
+
+        private static string FormatNumber(float value)
+            => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+        private static string FormatSpeed(float speed)
+            => FormatSpeedNumber(speed) + "x";
+
+        private void OnPlaygroundRefSizeEdited(string text)
+        {
+            var trimmed = (text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                UpdateScalingVisuals();
+                return;
+            }
+
+            if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            {
+                DemoTrace.Record($"Invalid ReferenceFontSize input: \"{text}\"", DemoTraceCategory.Diagnostic);
+                UpdateScalingVisuals();
+                return;
+            }
+
+            if (parsed == _currentReferenceFontSize)
+            {
+                UpdateScalingVisuals();
+                return;
+            }
+
+            TrySetEffectScaling(_currentUseDynamicScaling, parsed, log: true);
+        }
+
+        private bool TrySetEffectScaling(bool enabled, float referenceFontSize, bool log)
+        {
+            try
+            {
+                if (_playgroundUgui != null)
+                    _playgroundUgui.ReferenceFontSize = referenceFontSize;
+                else if (!(referenceFontSize > 0f) || float.IsInfinity(referenceFontSize))
+                    throw new ArgumentOutOfRangeException(nameof(referenceFontSize), referenceFontSize,
+                        "Reference font size must be finite and positive.");
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                DemoTrace.Record($"ReferenceFontSize rejected ({referenceFontSize}): {ex.Message}", DemoTraceCategory.Diagnostic);
+                _host.useDynamicScaling = _currentUseDynamicScaling;
+                _host.referenceFontSize = _currentReferenceFontSize;
+                _lastObservedInspectorScaling = _currentUseDynamicScaling;
+                _lastObservedInspectorRefSize = _currentReferenceFontSize;
+                UpdateScalingVisuals();
+                return false;
+            }
+
+            _currentUseDynamicScaling = enabled;
+            _currentReferenceFontSize = referenceFontSize;
+            _host.useDynamicScaling = enabled;
+            _host.referenceFontSize = referenceFontSize;
+            _lastObservedInspectorScaling = enabled;
+            _lastObservedInspectorRefSize = referenceFontSize;
+
+            if (_playgroundUgui != null) _playgroundUgui.UseDynamicScaling = enabled;
+            if (_playgroundComponent != null)
+            {
+                _playgroundComponent.UseDynamicScaling = enabled;
+                _playgroundComponent.ReferenceFontSize = referenceFontSize;
+            }
+            foreach (var page in _pages.Values)
+                foreach (var card in page.Cards)
+                    card.SetEffectScaling(enabled, referenceFontSize);
+
+            UpdateScalingVisuals();
+            if (log)
+                DemoTrace.Record(
+                    $"EffectScaling -> {(enabled ? "ON" : "OFF")} (ref {FormatNumber(referenceFontSize)})",
+                    DemoTraceCategory.System);
+            return true;
+        }
+
+        private void UpdateScalingVisuals()
+        {
+            _pageBuilder.UpdateScalingVisuals(_currentUseDynamicScaling, _currentReferenceFontSize);
+
+            if (_playgroundScalingBtn != null)
+                _playgroundScalingBtn.targetGraphic.color = _currentUseDynamicScaling
+                    ? DemoTheme.ButtonActive
+                    : DemoTheme.CardAlt;
+            if (_playgroundScalingLabel != null)
+                _playgroundScalingLabel.text = _currentUseDynamicScaling ? "Scaling: ON" : "Scaling: OFF";
+
+            if (_playgroundRefSizeInput != null)
+                _playgroundRefSizeInput.SetTextWithoutNotify(FormatNumber(_currentReferenceFontSize));
+        }
+
+        private void SetPlaygroundFontSize(float fontSize)
+        {
+            _playgroundFontSize = fontSize;
+            if (_playgroundUgui != null) _playgroundUgui.fontSize = fontSize;
+            if (_playgroundComponent != null && _playgroundComponent.textMesh != null)
+                _playgroundComponent.textMesh.fontSize = fontSize;
+            UpdatePlaygroundFontSizeVisuals();
+            RefreshPlayground();
+            DemoTrace.Record($"Playground fontSize -> {FormatNumber(fontSize)}", DemoTraceCategory.System);
+        }
+
+        private void UpdatePlaygroundFontSizeVisuals()
+        {
+            foreach (var (size, button) in _playgroundFontSizeButtons)
+                button.targetGraphic.color = Mathf.Approximately(size, _playgroundFontSize)
+                    ? DemoTheme.ButtonActive
+                    : DemoTheme.CardAlt;
+        }
+
+        private void ToggleConsole()
         {
             DemoTrace.LogToConsole = !DemoTrace.LogToConsole;
             _host.logTraceToConsole = DemoTrace.LogToConsole;
-            UpdateConsoleToggleVisual();
+            UpdateConsoleVisual();
         }
 
-        private void UpdateConsoleToggleVisual()
+        private void UpdateConsoleVisual()
         {
-            if (_consoleToggleLabel == null) return;
             _consoleToggleLabel.text = DemoTrace.LogToConsole ? "Console: ON" : "Console: OFF";
-            _consoleToggleButton.targetGraphic.color = DemoTrace.LogToConsole ? DemoTheme.BadgeSync : DemoTheme.CardAlt;
+            _consoleToggleBtn.targetGraphic.color = DemoTrace.LogToConsole ? DemoTheme.BadgeSync : DemoTheme.CardAlt;
         }
 
-        private void OnTraceChanged()
-        {
-            _traceDirty = true;
-        }
+        private void OnTraceChanged() => _traceDirty = true;
 
         private void FlushTrace()
         {
             if (_traceText == null) return;
             var content = DemoTrace.Text;
             _traceText.text = string.IsNullOrEmpty(content) ? "Waiting for pipeline events..." : content;
-            if (_traceCountText != null)
-                _traceCountText.text = $"{DemoTrace.LineCount} lines";
-
+            _traceCountText.text = $"{DemoTrace.LineCount} lines";
             if (_traceScroll != null)
             {
                 Canvas.ForceUpdateCanvases();

@@ -79,10 +79,10 @@
 
 **两种宿主共用的执行器运行约定**
 
-- 每个 TMP 持有一个 [Executor](../../Runtime/Postprocess/Build&Execute/Executor.cs)。`RunAsync(write)` 在取得写入权后才同步调用 `write` 完成布局和构建，返回空计划可以处理纯文本。首轮时间增量为 0，之后读取 `Time.deltaTime`。任务在活跃效果全部停止或其他请求接管后结束，常驻效果可能一直运行。
+- 每个 TMP 持有一个 [Executor](../../Runtime/Postprocess/Execution/Executor.cs)。`RunAsync(write)` 在取得写入权后才同步调用 `write` 完成布局和构建，返回空计划可以处理纯文本。首轮时间增量为 0，之后读取 `Time.deltaTime`。任务在活跃效果全部停止或其他请求接管后结束，常驻效果可能一直运行。
 - 正常换文先停止旧 Appearance。存在退场单元时，下一帧开始在 Persistence 之上运行 Disappearance，最后一帧提交后再换文。没有退场单元时可直接换文。`replace: true` 或退场中再次换文会立即停止旧计划，丢弃尚未落地的写入。
 - 回调中重入换文会撤销本轮后续调度与提交，回调返回后再清理旧计划，下一帧处理最新写入。Skip 同步呈现终态，保留未来退场的能力。Disable 和 Destroy 清理旧计划，Destroy 后不再接受写入。
-- 默认执行器使用 [TextRenderState](../../Runtime/Postprocess/Build&Execute/TextRenderState.cs) 恢复和提交。测试可替换上传回调及帧时钟。布局重建后需由宿主重新绑定。
+- 默认执行器使用 [TextRenderState](../../Runtime/Postprocess/Execution/TextRenderState.cs) 恢复和提交。测试可替换上传回调及帧时钟。布局重建后需由宿主重新绑定。
 
 ### 3.2 共享时钟与完成登记
 
@@ -151,16 +151,16 @@ Sink 可直接修改其作用范围对应的 `TMP_CharacterInfo[]` 和 `TMP_Mesh
 
 ## 5. 当前实现与迁移风险
 
-- [TextPipeline](../../Runtime/Core/TextPipeline.cs) 和 [TextPipelineUGUI](../../Runtime/Core/TextPipelineUGUI.cs) 通过[共用入口](../../Runtime/Core/TextPipelinePostprocessor.cs)把写入委托交给各自的 Executor。正式布局完成并绑定后，ITextSink 走 [ExecutionPlanBuilder](../../Runtime/Postprocess/Build&Execute/ExecutionPlanBuilder.cs)，无需配置 Sink Sequence。纯文本、空文本和关闭后处理也通过执行器切换。
+- [TextPipeline](../../Runtime/Core/Hosts/TextPipeline.cs) 和 [TextPipelineUGUI](../../Runtime/Core/Hosts/TextPipelineUGUI.cs) 通过[共用入口](../../Runtime/Core/Hosts/TextPipelinePostprocessor.cs)把写入委托交给各自的 Executor。正式布局完成并绑定后，ITextSink 走 [ExecutionPlanBuilder](../../Runtime/Postprocess/Planning/ExecutionPlanBuilder.cs)，无需配置 Sink Sequence。纯文本、空文本和关闭后处理也通过执行器切换。
 - 公共注册表接受 ITextSink。两种宿主已移除协程入口和 Sink 排序，Source 仍按配置执行。
-- 块和方法都可写 `| mode=Appearance`、`| mode=Persistence` 或 `| mode=Disappearance`。可与 `| scope=2` 交换顺序，各出现一次。省略时独立取 Persistence，方法也要显式指定所属阶段。同类型跨阶段嵌套时两个阶段都接收内层正文。
+- 块和方法都可写 `| mode=appearance`、`| mode=persistence` 或 `| mode=disappearance`。可与 `| scope=2` 交换顺序，各出现一次。省略时独立取 persistence，方法也要显式指定所属阶段。同类型跨阶段嵌套时两个阶段都接收内层正文。
 - 无正文的空块不创建实例。只有方法的标签可独立创建实例。
 
 ## 6. 交付与验收
 
-1. **构建**。使用 [ExecutionPlanBuilderTests](../../Tests/Editor/ExecutionPlanBuilderTests.cs) 和 [TextUpdateBindingTests](../../Tests/Runtime/TextUpdateBindingTests.cs) 验证路由、BFS、配置、锚点、截断和重入。
-2. **执行**。用共享实例多段、仅方法及空阶段验证时钟、阶段顺序和幂等完成。将 [TextSegmentSchedulingTests](../../Tests/Editor/TextSegmentSchedulingTests.cs) 中的隔离要求迁移到新入口，覆盖方法等待、一次性副作用和重绘。
-3. **中断与资源**。两种宿主都跑 [TextPipelineLifecycleTests](../../Tests/Runtime/TextPipelineLifecycleTests.cs)。覆盖正常退场、四类中断、构建失败、连续换文和重复释放，验证旧轮次无法写入新文本。
+1. **构建**。使用 [ExecutionPlanBuilderTests](../../Tests/Editor/Execution/ExecutionPlanBuilderTests.cs) 和 [TextUpdateBindingTests](../../Tests/Runtime/Hosts/TextUpdateBindingTests.cs) 验证路由、BFS、配置、锚点、截断和重入。
+2. **执行**。用共享实例多段、仅方法及空阶段验证时钟、阶段顺序和幂等完成。将 [TextSegmentSchedulingTests](../../Tests/Editor/Execution/TextSegmentSchedulingTests.cs) 中的隔离要求迁移到新入口，覆盖方法等待、一次性副作用和重绘。
+3. **中断与资源**。两种宿主都跑 [TextPipelineLifecycleTests](../../Tests/Runtime/Hosts/TextPipelineLifecycleTests.cs)。覆盖正常退场、四类中断、构建失败、连续换文和重复释放，验证旧轮次无法写入新文本。
 4. **渲染**。Wave/Shake 验证局部叠加顺序，Rainbow/Reveal 验证颜色通道，Highlight 验证局部固化，Typer 验证方法和可见性。补充多材质、不可见字符、重排与重绘。
 5. **性能**。沿用[基准方法](../benchmarks.md)，分别记录同步换文、稳定帧、退场、中断与分配。对照相同样本，避免将阶段间的耗时转移当作收益。
 
@@ -176,11 +176,11 @@ Sink 可直接修改其作用范围对应的 `TMP_CharacterInfo[]` 和 `TMP_Mesh
 
 ## 7. 迁移验收记录
 
-两种宿主均已接入执行器。[宿主测试](../../Tests/Runtime/SegmentHostTests.cs)覆盖多段共用实例、跳过、退场等待、替换、禁用和重入。[示例测试](../../Tests/Runtime/EffectsDemoTests.cs)覆盖着色固化、位移叠加、打字暂停、串行与并行揭示。空块不生成正文单元，方法可以单独执行。中断只通知未完成单元，释放按实例去重。
+两种宿主均已接入执行器。[宿主测试](../../Tests/Runtime/Hosts/SegmentHostTests.cs)覆盖多段共用实例、跳过、退场等待、替换、禁用和重入。[示例测试](../../Tests/Runtime/Samples/EffectsDemoTests.cs)覆盖着色固化、位移叠加、打字暂停、串行与并行揭示。空块不生成正文单元，方法可以单独执行。中断只通知未完成单元，释放按实例去重。
 
 ### 同步换文
 
-Unity 2022.3.62f3c1 编辑器 PlayMode 的一次回归记录。单位为 µs/次。两列来自同一轮 [TextUpdatePerformanceTests](../../Tests/Runtime/TextUpdatePerformanceTests.cs)，不能和第 6 节的 Windows Player 基线直接比较。
+Unity 2022.3.62f3c1 编辑器 PlayMode 的一次回归记录。单位为 µs/次。两列来自同一轮 [TextUpdatePerformanceTests](../../Tests/Runtime/Performance/TextUpdatePerformanceTests.cs)，不能和第 6 节的 Windows Player 基线直接比较。
 
 | 输入 | 挂载式 | UGUI |
 |---|---:|---:|
@@ -194,7 +194,7 @@ Unity 2022.3.62f3c1 编辑器 PlayMode 的一次回归记录。单位为 µs/次
 
 ### 执行器开销
 
-[ExecutorPerformanceTests](../../Tests/Editor/ExecutorPerformanceTests.cs) 使用 256 字符、64 个正文段和单材质的合成布局，预热后取 7 个样本中位数。使用已完成的 UniTask 代替真实帧等待，提交回调只计次，不包含 TMP 排版和 GPU 上传。分配按当前线程的 Unity `GC.Alloc` 事件计数。
+[ExecutorPerformanceTests](../../Tests/Editor/Performance/ExecutorPerformanceTests.cs) 使用 256 字符、64 个正文段和单材质的合成布局，预热后取 7 个样本中位数。使用已完成的 UniTask 代替真实帧等待，提交回调只计次，不包含 TMP 排版和 GPU 上传。分配按当前线程的 Unity `GC.Alloc` 事件计数。
 
 | 测量窗口 | 耗时 µs | 分配次数 |
 |---|---:|---:|
@@ -207,6 +207,6 @@ Unity 2022.3.62f3c1 编辑器 PlayMode 的一次回归记录。单位为 µs/次
 
 ### TMP 数据边界
 
-[TextRenderStateTests](../../Tests/Editor/TextRenderStateTests.cs) 在 TextMeshPro 和 TextMeshProUGUI 上检查字符记录、顶点、颜色、UV、重绘和等长重排。使用 EmojiOne 的双材质用例只固化 Sprite 的颜色，恢复并提交后分别核对字体网格和 Sprite 网格，防止跨材质写入。
+[TextRenderStateTests](../../Tests/Editor/Execution/TextRenderStateTests.cs) 在 TextMeshPro 和 TextMeshProUGUI 上检查字符记录、顶点、颜色、UV、重绘和等长重排。使用 EmojiOne 的双材质用例只固化 Sprite 的颜色，恢复并提交后分别核对字体网格和 Sprite 网格，防止跨材质写入。
 
 TMP 重新排版会使旧映射失效，需用 Refresh 重新绑定，旧布局的固化值不会自动迁移。本项目 TMP 3.0.9 的常规 3D 和 UGUI 渲染入口均按每字符四个顶点生成网格。本次没有验证八顶点的体积字形或独立 Player 的视觉效果。

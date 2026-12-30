@@ -28,7 +28,9 @@ namespace TextPipeline.Samples
                 .Replace("[[shake]]", "<shake : intensity = 4>")
                 .Replace("[[/shake]]", "</shake>")
                 .Replace("[[hl]]", "<highlight : color = \"gold\", intensity = 0.9>")
-                .Replace("[[/hl]]", "</highlight>");
+                .Replace("[[/hl]]", "</highlight>")
+                .Replace("[[fade]]", "<fade : duration = 0.5, rise = 10 | mode = disappearance>")
+                .Replace("[[/fade]]", "</fade>");
         }
     }
 }

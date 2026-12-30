@@ -2,7 +2,7 @@
 
 ## 目标与边界
 
-在 TMP 3.0.9 UGUI 上，把 `ParseInputText()` 的逻辑字符交给现有语法和语义分析，再把节点绑定到 `FormalisedText` 经 `ForceMeshUpdate()` 得到的真实 `TMP_TextInfo`。保留用户输入中的 TMP 富文本。以下记录独立实验。后续实现与验收见[语法分析层方案](../../refactor-plan/syntax-refactor-plan.md)、[运行时回归测试](../../../Tests/Runtime/TextUpdateBindingTests.cs)和[完整更新基准 §12](../../benchmarks.md)。
+在 TMP 3.0.9 UGUI 上，把 `ParseInputText()` 的逻辑字符交给现有语法和语义分析，再把节点绑定到 `FormalisedText` 经 `ForceMeshUpdate()` 得到的真实 `TMP_TextInfo`。保留用户输入中的 TMP 富文本。以下记录独立实验。后续实现与验收见[语法分析层方案](../../refactor-plan/syntax-refactor-plan.md)、[运行时回归测试](../../../Tests/Runtime/Hosts/TextUpdateBindingTests.cs)和[完整更新基准 §12](../../benchmarks.md)。
 
 需要同时保证以下两件事。
 

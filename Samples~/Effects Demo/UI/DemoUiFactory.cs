@@ -7,7 +7,82 @@ using PipelineComponent = TextPipeline.TextPipeline;
 
 namespace TextPipeline.Samples
 {
-    /// <summary>封装可复用的自适应 UI 构建工具，统一使用 LayoutGroup 与 ContentSizeFitter 替代硬编码坐标。</summary>
+    /// <summary>单张演示卡片的运行时控制句柄。</summary>
+    internal sealed class DemoCardHandle
+    {
+        public GameObject CardRoot;
+        public ITextPipeline Pipeline;
+        public TMP_Text Text;
+        public DemoVariablesSource Variables;
+        public TMP_InputField SnippetField;
+        public Func<string> MarkupProvider;
+        public bool UseUGUI;
+        public Action AfterReplay;
+
+        public void Replay(string playerName)
+        {
+            if (Pipeline == null) return;
+            if (Variables != null) Variables.playerName = playerName;
+            Submit(MarkupProvider != null ? MarkupProvider() : string.Empty, withPreprocess: Variables != null);
+        }
+
+        public void Submit(string authored, bool withPreprocess = false)
+        {
+            if (Pipeline == null) return;
+            authored ??= string.Empty;
+            if (SnippetField != null && SnippetField.text != authored)
+                SnippetField.text = authored;
+            if (UseUGUI && !withPreprocess && Text != null)
+                Text.text = authored;
+            else
+                Pipeline.SetOriginalText(authored, withPreProcessing: withPreprocess, withPostProcessing: true);
+            AfterReplay?.Invoke();
+        }
+
+        public void Refresh()
+        {
+            Pipeline?.Refresh();
+            AfterReplay?.Invoke();
+        }
+
+        public void Skip()
+        {
+            if (Pipeline == null) return;
+            Pipeline.SkipEffects();
+            DemoTrace.Record($"{HostName} SkipEffects()", DemoTraceCategory.System);
+        }
+
+        public void Stop()
+        {
+            if (Pipeline == null) return;
+            Pipeline.StopEffects();
+            DemoTrace.Record($"{HostName} StopEffects()", DemoTraceCategory.System);
+        }
+
+        public void Redraw()
+        {
+            if (Pipeline == null) return;
+            bool ok = Pipeline.Redraw();
+            DemoTrace.Record($"{HostName} Redraw() -> {ok}", DemoTraceCategory.System);
+        }
+
+        public void SetPlaybackSpeed(float speed)
+        {
+            if (Pipeline == null) return;
+            Pipeline.PlaybackSpeed = speed;
+        }
+
+        public void SetEffectScaling(bool enabled, float referenceFontSize)
+        {
+            if (Pipeline == null) return;
+            Pipeline.UseDynamicScaling = enabled;
+            Pipeline.ReferenceFontSize = referenceFontSize;
+        }
+
+        private string HostName => UseUGUI ? "UGUI" : "TextPipeline";
+    }
+
+    /// <summary>封装可复用的自适应 UI 构建工具，统一使用 LayoutGroup 与 ContentSizeFitter。</summary>
     internal static class DemoUiFactory
     {
         public static TMP_FontAsset DefaultFont =>
@@ -107,19 +182,19 @@ namespace TextPipeline.Samples
             return text;
         }
 
-        public static GameObject CreateBadge(Transform parent, string label, Color bgColor, float minWidth = 72f)
+        public static GameObject CreateBadge(Transform parent, string label, Color bgColor, float minWidth = 64f)
         {
             var img = CreatePanel(label + " Badge", parent, bgColor);
-            var h = AddHorizontalLayout(img.gameObject, padding: 6, spacing: 0, alignment: TextAnchor.MiddleCenter);
-            h.padding = new RectOffset(8, 8, 3, 3);
+            var h = AddHorizontalLayout(img.gameObject, spacing: 0, alignment: TextAnchor.MiddleCenter);
+            h.padding = new RectOffset(8, 8, 2, 2);
             SetLayout(img.gameObject, minWidth: minWidth, prefHeight: 22f, minHeight: 22f, flexWidth: 0f, flexHeight: 0f);
-            CreateText("Text", img.transform, label, 11f, DemoTheme.TextPrimary,
+            CreateText("Text", img.transform, label, 10.5f, DemoTheme.TextPrimary,
                 FontStyles.Bold, TextAlignmentOptions.Center, richText: false, wordWrap: false);
             return img.gameObject;
         }
 
         public static Button CreateButton(Transform parent, string caption, UnityAction onClick,
-            Color? bgColor = null, float minWidth = -1f, float height = 30f, float fontSize = 13f)
+            Color? bgColor = null, float minWidth = -1f, float height = 28f, float fontSize = 12f)
         {
             var img = CreatePanel(caption + " Button", parent, bgColor ?? DemoTheme.ButtonBg);
             var btn = img.gameObject.AddComponent<Button>();
@@ -133,8 +208,8 @@ namespace TextPipeline.Samples
             btn.colors = colors;
             if (onClick != null) btn.onClick.AddListener(onClick);
 
-            var layout = AddHorizontalLayout(img.gameObject, padding: 0, spacing: 0, alignment: TextAnchor.MiddleCenter);
-            layout.padding = new RectOffset(10, 10, 4, 4);
+            var layout = AddHorizontalLayout(img.gameObject, spacing: 0, alignment: TextAnchor.MiddleCenter);
+            layout.padding = new RectOffset(9, 9, 3, 3);
             SetLayout(img.gameObject, minWidth: minWidth, prefHeight: height, minHeight: height, flexWidth: 0f, flexHeight: 0f);
 
             CreateText("Label", img.transform, caption, fontSize, DemoTheme.TextPrimary,
@@ -164,7 +239,7 @@ namespace TextPipeline.Samples
             contentRect.anchorMax = new Vector2(1f, 1f);
             contentRect.pivot = new Vector2(0.5f, 1f);
             contentRect.anchoredPosition = Vector2.zero;
-            contentRect.sizeDelta = new Vector2(0f, 0f);
+            contentRect.sizeDelta = Vector2.zero;
             AddVerticalLayout(content, padding: contentPadding, spacing: contentSpacing, fitHeight: true);
 
             var scrollbarGo = CreatePanel("Scrollbar Vertical", root.transform, new Color(0f, 0f, 0f, 0.25f));
@@ -196,7 +271,7 @@ namespace TextPipeline.Samples
         }
 
         public static TMP_InputField CreateInputField(string name, Transform parent, string initialText,
-            string placeholderText, bool multiline = false, bool readOnly = false, float fontSize = 13f,
+            string placeholderText, bool multiline = false, bool readOnly = false, float fontSize = 12.5f,
             float prefHeight = 32f)
         {
             var bg = CreatePanel(name, parent, DemoTheme.InputBg);
@@ -207,11 +282,12 @@ namespace TextPipeline.Samples
 
             var textArea = CreateRect("Text Area", bg.transform);
             var areaRect = textArea.GetComponent<RectTransform>();
-            Stretch(areaRect, left: 8f, bottom: 6f, right: 8f, top: 6f);
+            Stretch(areaRect, left: 8f, bottom: 5f, right: 8f, top: 5f);
             textArea.AddComponent<RectMask2D>();
 
             var placeholder = CreateText("Placeholder", textArea.transform, placeholderText, fontSize,
-                DemoTheme.TextMuted, FontStyles.Italic, multiline ? TextAlignmentOptions.TopLeft : TextAlignmentOptions.MidlineLeft,
+                DemoTheme.TextMuted, FontStyles.Italic,
+                multiline ? TextAlignmentOptions.TopLeft : TextAlignmentOptions.MidlineLeft,
                 richText: false, wordWrap: multiline);
             Stretch(placeholder.rectTransform);
 
@@ -221,7 +297,7 @@ namespace TextPipeline.Samples
                 richText: false, wordWrap: multiline);
             Stretch(textComp.rectTransform);
 
-            // 必须先绑定 textComponent 和 placeholder，再设置 fontAsset（内部会调用 SetGlobalFontAsset 解引用 textComponent）。
+            // 先绑定 textComponent 和 placeholder，再设置 fontAsset 以避免 TMP 解引用空字段。
             input.textViewport = areaRect;
             input.textComponent = textComp;
             input.placeholder = placeholder;
@@ -239,10 +315,7 @@ namespace TextPipeline.Samples
             return input;
         }
 
-        /// <summary>
-        /// 创建一个携带指定宿主（<see cref="TextPipelineUGUI"/> 或 <see cref="TextPipeline"/>）的文本展示对象。
-        /// 预处理组件会在激活前以**刻意逆序**方式挂载，以演示 <c>Source Sequence</c> 控制实际执行顺序。
-        /// </summary>
+        /// <summary>创建 TextPipelineUGUI 或 TextPipeline 宿主；预处理组件在激活前刻意逆序挂载以验证 Source Sequence。</summary>
         public static (ITextPipeline pipeline, TMP_Text text, DemoVariablesSource variables) CreatePipelineHost(
             string name, Transform parent, bool useUGUI, bool attachSources, string initialPlayerName,
             float fontSize = 22f, float minHeight = 46f)
@@ -253,7 +326,6 @@ namespace TextPipeline.Samples
             DemoVariablesSource variables = null;
             if (attachSources)
             {
-                // 必须在 Awake / 首次扫描之前挂载所有 ITextSource，且刻意先挂 Markup 再挂 Variables。
                 go.AddComponent<DemoMarkupSource>();
                 variables = go.AddComponent<DemoVariablesSource>();
                 variables.playerName = initialPlayerName ?? "Ada";
@@ -283,13 +355,10 @@ namespace TextPipeline.Samples
             tmp.color = DemoTheme.TextPrimary;
             tmp.enableWordWrapping = true;
             tmp.alignment = TextAlignmentOptions.TopLeft;
-            // TextPipelineUGUI 重写了 text setter，在未激活时赋值仍会排入 pending 队列并触发空字符串预处理。
-            if (!useUGUI)
-                tmp.text = string.Empty;
+            if (!useUGUI) tmp.text = string.Empty;
 
             SetLayout(go, minHeight: minHeight, flexWidth: 1f);
             go.SetActive(true);
-
             return (pipeline, tmp, variables);
         }
 
@@ -297,12 +366,12 @@ namespace TextPipeline.Samples
             string badgeLabel, Color badgeColor, out GameObject headerActions)
         {
             var card = CreatePanel(name, parent, DemoTheme.Card);
-            AddVerticalLayout(card.gameObject, padding: 12, spacing: 8, fitHeight: false);
+            AddVerticalLayout(card.gameObject, padding: 12, spacing: 8);
 
             var header = CreateRect("Header", card.transform);
-            AddHorizontalLayout(header, padding: 0, spacing: 8, alignment: TextAnchor.MiddleLeft);
+            AddHorizontalLayout(header, spacing: 8, alignment: TextAnchor.MiddleLeft);
 
-            var titleText = CreateText("Title", header.transform, title, 15f, DemoTheme.TextPrimary,
+            var titleText = CreateText("Title", header.transform, title, 14.5f, DemoTheme.TextPrimary,
                 FontStyles.Bold, TextAlignmentOptions.MidlineLeft, richText: false, wordWrap: false);
             titleText.overflowMode = TextOverflowModes.Ellipsis;
             SetLayout(titleText.gameObject, minWidth: 0f, flexWidth: 1f, minHeight: 24f);
@@ -310,11 +379,11 @@ namespace TextPipeline.Samples
             CreateBadge(header.transform, badgeLabel, badgeColor);
 
             headerActions = CreateRect("Actions", header.transform);
-            AddHorizontalLayout(headerActions, padding: 0, spacing: 6, alignment: TextAnchor.MiddleRight);
+            AddHorizontalLayout(headerActions, spacing: 6, alignment: TextAnchor.MiddleRight);
 
             if (!string.IsNullOrEmpty(description))
             {
-                CreateText("Description", card.transform, description, 12.5f, DemoTheme.TextSecondary,
+                CreateText("Description", card.transform, description, 12f, DemoTheme.TextSecondary,
                     FontStyles.Normal, TextAlignmentOptions.TopLeft, richText: true, wordWrap: true);
             }
 
